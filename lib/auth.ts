@@ -79,6 +79,7 @@ export const AREA_ROLES: Record<string, Role> = {
 /** Login correspondente a cada área */
 export const LOGIN_BY_AREA: Record<string, string> = {
   '/admin': '/login',
+  '/hub': '/login',
   '/admin-academy': '/admin-academy/login',
   '/admin-loja': '/admin-loja/login',
   '/aluno': '/academy/login',

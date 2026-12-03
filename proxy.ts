@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
-import { getArea, getUserRole, isOwner, AREA_ROLES, ROLES, Role } from '@/lib/auth';
+import { getArea, getUserRole, isOwner, AREA_ROLES, LOGIN_BY_AREA, ROLES, Role } from '@/lib/auth';
 import { maintenanceMode } from '@/lib/maintenance';
 
 /**
@@ -112,23 +112,62 @@ export async function proxy(request: NextRequest) {
       }
     }
   } else if (isAgenda) {
-    if (!pathname.startsWith('/agendamento')) {
+    if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+      const scheme = hostname.includes('localhost') ? 'http' : 'https';
+      const baseDomain = hostname.replace(/^agenda\./, '');
+      const subPath = pathname.slice('/admin'.length) || '/';
+      return NextResponse.redirect(`${scheme}://admin.${baseDomain}${subPath}`);
+    }
+    const AGENDA_SKIP_REWRITES = [
+      '/agendamento', '/hub', '/login', '/esqueci-senha', '/atualizar-senha', '/reset-password',
+    ];
+    const skipAgendaRewrite = AGENDA_SKIP_REWRITES.some(
+      (r) => pathname === r || pathname.startsWith(r + '/')
+    );
+    if (!skipAgendaRewrite) {
       targetUrl.pathname = `/agendamento${pathname === '/' ? '' : pathname}`;
       willRewrite = true;
     }
   } else if (isLoja) {
-    if (!pathname.startsWith('/loja')) {
+    // Em loja.agnaldogomes.com/admin -> redireciona para o painel /admin-loja
+    if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+      const redirectUrl = request.nextUrl.clone();
+      redirectUrl.pathname = `/admin-loja${pathname.slice('/admin'.length)}`;
+      return NextResponse.redirect(redirectUrl);
+    }
+    const LOJA_SKIP_REWRITES = [
+      '/loja', '/admin-loja', '/hub', '/login', '/academy', '/aluno', '/agendamento',
+      '/perfil', '/esqueci-senha', '/atualizar-senha', '/reset-password', '/maintenance',
+    ];
+    const skipLojaRewrite = LOJA_SKIP_REWRITES.some(
+      (r) => pathname === r || pathname.startsWith(r + '/')
+    );
+    if (!skipLojaRewrite) {
       targetUrl.pathname = `/loja${pathname === '/' ? '' : pathname}`;
       willRewrite = true;
     }
   } else if (isAcademy) {
+    // Em academy.agnaldogomes.com/admin -> redireciona para o painel /admin-academy
+    if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+      const redirectUrl = request.nextUrl.clone();
+      redirectUrl.pathname = `/admin-academy${pathname.slice('/admin'.length)}`;
+      return NextResponse.redirect(redirectUrl);
+    }
     const ACADEMY_SKIP_REWRITES = [
       '/academy',
       '/aluno',
       '/admin-academy',
+      '/hub',
+      '/loja',
+      '/agendamento',
+      '/studio',
+      '/sobre',
+      '/contato',
+      '/perfil',
       '/esqueci-senha',
       '/atualizar-senha',
       '/reset-password',
+      '/maintenance',
     ];
     const skipAcademyRewrite = ACADEMY_SKIP_REWRITES.some(
       (r) => pathname === r || pathname.startsWith(r + '/')
@@ -199,7 +238,8 @@ export async function proxy(request: NextRequest) {
   }
 
   if (!user) {
-    const loginUrl = new URL('/login', request.url);
+    const loginPath = LOGIN_BY_AREA[area] || '/login';
+    const loginUrl = new URL(loginPath, request.url);
     loginUrl.searchParams.set('next', finalPathname);
     return NextResponse.redirect(loginUrl);
   }

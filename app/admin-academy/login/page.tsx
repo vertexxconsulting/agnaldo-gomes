@@ -21,7 +21,7 @@ export default function AdminAcademyLoginPage() {
       formSubtitle="Acesse o painel administrativo de cursos, alunos e certificados"
       cta="Acessar Painel"
       redirectTo="/admin-academy"
-      requiredRole={ROLES.ACADEMY_ADMIN}
+      allowedRoles={[ROLES.ACADEMY_ADMIN, ROLES.STUDIO_ADMIN, ROLES.ADMIN]}
     />
   );
 }
