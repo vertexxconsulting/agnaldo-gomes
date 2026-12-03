@@ -148,3 +148,4 @@ export async function deductSalonInventoryForPaidOrder(orderId: string): Promise
     await syncStoreProductsFromInventory(inv.id, nextQty);
   }
 }
+

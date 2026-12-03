@@ -3,10 +3,20 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, Save, Plus, GripVertical, Edit2, Trash2, Video, FileText, Loader2, CreditCard, Wallet, CheckCircle, CheckCircle2, AlertTriangle, UploadCloud, Globe, EyeOff, Copy } from 'lucide-react';
+import { ArrowLeft, Save, Plus, GripVertical, Edit2, Trash2, Video, FileText, Loader2, CreditCard, Wallet, CheckCircle, CheckCircle2, AlertTriangle, UploadCloud, Globe, EyeOff, Copy, Link2, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/Button';
 import { Modal } from '@/components/ui/Modal';
 import { ImageUpload } from '@/components/ImageUpload';
+
+function extrairCodigoHotlink(url?: string): string {
+  const clean = (url || '').trim();
+  if (!clean) return '';
+  const offMatch = clean.match(/[?&]off=([A-Za-z0-9_-]+)/i);
+  if (offMatch?.[1]) return offMatch[1];
+  const pathMatch = clean.match(/hotmart\.com\/([A-Za-z0-9_-]+)/i);
+  if (pathMatch?.[1]) return pathMatch[1];
+  return '';
+}
 
 interface Curso {
   id: string;
@@ -17,6 +27,10 @@ interface Curso {
   level: string;
   tags: string[];
   stripe_payment_link?: string;
+  hotmart_link?: string;
+  hotmart_product_id?: string;
+  hotmart_offer_id?: string;
+  hotmart_mapped?: boolean;
   price?: number;
   certificate_bg_url?: string;
   status: string;
@@ -73,7 +87,22 @@ export default function AdminEdicaoCursoPage() {
   const [saving, setSaving] = useState(false);
   const [paymentLoading, setPaymentLoading] = useState(false);
   const [paymentResult, setPaymentResult] = useState<{ success: boolean; paymentLink?: string; error?: string } | null>(null);
-  const [cursoForm, setCursoForm] = useState({ title: '', description: '', thumbnail_url: '', certificate_bg_url: '', stripe_payment_link: '', price: 0, current_price: null as number | null, original_price: null as number | null, level: 'Iniciante', status: 'DRAFT' });
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [cursoForm, setCursoForm] = useState({
+    title: '',
+    description: '',
+    thumbnail_url: '',
+    certificate_bg_url: '',
+    stripe_payment_link: '',
+    hotmart_link: '',
+    hotmart_product_id: '',
+    hotmart_offer_id: '',
+    price: 0,
+    current_price: null as number | null,
+    original_price: null as number | null,
+    level: 'Iniciante',
+    status: 'DRAFT',
+  });
 
   const isCreatingPayment = paymentLoading;
 
@@ -181,6 +210,9 @@ export default function AdminEdicaoCursoPage() {
           thumbnail_url: c.thumbnail_url || '',
           certificate_bg_url: c.certificate_bg_url || '',
           stripe_payment_link: c.stripe_payment_link || '',
+          hotmart_link: c.hotmart_link || '',
+          hotmart_product_id: c.hotmart_product_id || '',
+          hotmart_offer_id: c.hotmart_offer_id || '',
           price: c.price || 0,
           current_price: c.current_price || null,
           original_price: c.original_price || null,
@@ -590,9 +622,11 @@ export default function AdminEdicaoCursoPage() {
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-sm font-medium text-foreground/70 mb-1">Preço (R$)</label>
+                      <label className="block text-sm font-medium text-foreground/70 mb-1">Valor do Curso (R$)</label>
                       <input
                         type="number"
+                        step="0.01"
+                        min="0"
                         value={cursoForm.price}
                         onChange={e => setCursoForm(prev => ({ ...prev, price: Number(e.target.value) || 0 }))}
                         className="w-full bg-background border border-gold/20 rounded-lg p-3 text-sm text-foreground focus:border-gold outline-none transition-colors"
@@ -606,6 +640,59 @@ export default function AdminEdicaoCursoPage() {
                         value={cursoForm.stripe_payment_link}
                         onChange={e => setCursoForm(prev => ({ ...prev, stripe_payment_link: e.target.value }))}
                         className="w-full bg-background border border-gold/20 rounded-lg p-3 text-sm text-foreground focus:border-gold outline-none transition-colors"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Integração rápida Hotmart / HotLink */}
+                  <div className="p-4 rounded-xl bg-background/60 border border-gold/25 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-gold flex items-center gap-1.5">
+                        <Link2 size={14} /> HotLink da Hotmart (Atrelar Curso)
+                      </span>
+                      {(cursoForm.hotmart_link || cursoForm.hotmart_product_id || curso.hotmart_mapped) && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 border border-emerald-500/30">
+                          <CheckCircle2 size={11} /> Vinculado
+                        </span>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-foreground/70 mb-1">
+                        URL do HotLink (Checkout / Página de Pagamento)
+                      </label>
+                      <input
+                        type="url"
+                        placeholder="https://pay.hotmart.com/..."
+                        value={cursoForm.hotmart_link}
+                        onChange={e => {
+                          const link = e.target.value;
+                          const detected = extrairCodigoHotlink(link);
+                          setCursoForm(prev => ({
+                            ...prev,
+                            hotmart_link: link,
+                            hotmart_offer_id: detected || prev.hotmart_offer_id,
+                          }));
+                        }}
+                        className="w-full bg-background border border-gold/20 rounded-lg p-2.5 text-sm text-foreground focus:border-gold outline-none transition-colors"
+                      />
+                      {extrairCodigoHotlink(cursoForm.hotmart_link) && (
+                        <p className="text-[11px] text-emerald-700 font-medium mt-1">
+                          Código da oferta identificado automaticamente: <strong>{extrairCodigoHotlink(cursoForm.hotmart_link)}</strong>
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-foreground/70 mb-1">
+                        ID do Produto na Hotmart (Opcional — ex: 4829102)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="ID numérico do produto na Hotmart (se desejar)"
+                        value={cursoForm.hotmart_product_id}
+                        onChange={e => setCursoForm(prev => ({ ...prev, hotmart_product_id: e.target.value }))}
+                        className="w-full bg-background border border-gold/20 rounded-lg p-2.5 text-sm text-foreground focus:border-gold outline-none transition-colors"
                       />
                     </div>
                   </div>
@@ -684,6 +771,146 @@ export default function AdminEdicaoCursoPage() {
         {/* Tab Pagamento */}
         {activeTab === 'pagamento' && (
           <div className="space-y-6">
+            {/* Bloco Principal: Hotmart (HotLinks & Liberação Automática) */}
+            <div className="bg-card-bg border border-gold/25 p-6 rounded-xl">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
+                  <Link2 size={20} className="text-gold" />
+                  Integração Hotmart (HotLinks & Liberação Automática)
+                </h2>
+                {(cursoForm.hotmart_link || cursoForm.hotmart_product_id || curso.hotmart_mapped) ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-700 border border-emerald-500/30">
+                    <CheckCircle2 size={14} /> Curso Atrelado à Hotmart
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-gold/10 text-gold border border-gold/30">
+                    Aguardando HotLink
+                  </span>
+                )}
+              </div>
+
+              <p className="text-sm text-foreground/60 mb-6">
+                Cole abaixo o <strong>HotLink de pagamento da Hotmart</strong> e o valor do curso. Ao salvar, este curso fica automaticamente atrelado à Hotmart: quem comprar recebe na hora o e-mail com Login, Senha Segura e acesso liberado às aulas.
+              </p>
+
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-foreground mb-1">
+                    HotLink de Checkout da Hotmart
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      placeholder="https://pay.hotmart.com/..."
+                      value={cursoForm.hotmart_link}
+                      onChange={e => {
+                        const link = e.target.value;
+                        const detected = extrairCodigoHotlink(link);
+                        setCursoForm(prev => ({
+                          ...prev,
+                          hotmart_link: link,
+                          hotmart_offer_id: detected || prev.hotmart_offer_id,
+                        }));
+                      }}
+                      className="flex-1 px-3 py-2.5 rounded-lg bg-background border border-gold/20 text-foreground focus:border-gold outline-none text-sm"
+                    />
+                    {cursoForm.hotmart_link && (
+                      <a
+                        href={cursoForm.hotmart_link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-2.5 rounded-lg border border-gold/30 text-gold hover:bg-gold/10 flex items-center gap-1.5 text-xs font-semibold transition-colors"
+                        title="Testar abertura do HotLink"
+                      >
+                        <ExternalLink size={14} /> Abrir
+                      </a>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-foreground mb-1">
+                      Valor do Curso (R$)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="Ex: 497.00"
+                      value={cursoForm.price || ''}
+                      onChange={e => setCursoForm(prev => ({ ...prev, price: parseFloat(e.target.value) || 0 }))}
+                      className="w-full px-3 py-2 rounded-lg bg-background border border-gold/20 text-foreground focus:border-gold outline-none text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-foreground mb-1">
+                      ID do Produto Hotmart (Opcional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: 4829102"
+                      value={cursoForm.hotmart_product_id}
+                      onChange={e => setCursoForm(prev => ({ ...prev, hotmart_product_id: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg bg-background border border-gold/20 text-foreground focus:border-gold outline-none text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-foreground mb-1">
+                      Código da Oferta (Automático)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Extraído do HotLink"
+                      value={cursoForm.hotmart_offer_id || extrairCodigoHotlink(cursoForm.hotmart_link)}
+                      onChange={e => setCursoForm(prev => ({ ...prev, hotmart_offer_id: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg bg-background border border-gold/20 text-foreground focus:border-gold outline-none text-sm"
+                    />
+                  </div>
+                </div>
+
+                {/* Webhook Info Box */}
+                <div className="p-3.5 rounded-lg bg-background/70 border border-gold/15 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-foreground/80">URL do Webhook para colar na Hotmart (Ferramentas → Webhook):</p>
+                    <code className="text-xs text-gold break-all">https://agnaldogomes.com/api/webhooks/hotmart</code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText('https://agnaldogomes.com/api/webhooks/hotmart');
+                      setCopiedWebhook(true);
+                      setTimeout(() => setCopiedWebhook(false), 2500);
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-gold/30 hover:bg-gold/10 text-xs font-semibold text-foreground flex items-center gap-1.5 shrink-0 transition-colors"
+                  >
+                    <Copy size={13} /> {copiedWebhook ? 'Copiado!' : 'Copiar Webhook'}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSaveCurso}
+                  disabled={saving}
+                  className="w-full py-2.5 rounded-lg bg-gold text-foreground font-semibold flex items-center justify-center gap-2 hover:bg-gold-dim disabled:opacity-50 transition-colors focus:outline-none focus:ring-2 focus:ring-gold"
+                >
+                  {saving ? (
+                    <>
+                      <Loader2 size={16} className="animate-spin" />
+                      Salvando vínculo...
+                    </>
+                  ) : (
+                    <>
+                      <Save size={16} />
+                      Salvar HotLink e Valor do Curso
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
             <div className="bg-card-bg border border-gold/20 p-6 rounded-xl">
               <h2 className="text-lg font-bold text-foreground mb-4 flex items-center gap-2">
                 <CreditCard size={20} className="text-gold" />

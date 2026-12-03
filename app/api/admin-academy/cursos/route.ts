@@ -1,21 +1,41 @@
 import { NextResponse } from 'next/server';
 import { requireAcademyAuth, requireAlunoAuth } from '@/lib/api-auth';
+import { getSupabaseServiceClient } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
+
+/** Extrai o código da oferta/HotLink de uma URL Hotmart (ex: ?off=abc123 ou pay.hotmart.com/M123456) */
+function extractHotmartCode(url?: string | null): string | null {
+  const clean = (url || '').trim();
+  if (!clean) return null;
+  const offMatch = clean.match(/[?&]off=([A-Za-z0-9_-]+)/i);
+  if (offMatch?.[1]) return offMatch[1];
+  const pathMatch = clean.match(/hotmart\.com\/([A-Za-z0-9_-]+)/i);
+  if (pathMatch?.[1]) return pathMatch[1];
+  return null;
+}
 
 export async function GET() {
   const auth = await requireAlunoAuth();
   if (auth.error) return auth.error;
 
   try {
-    const { data: courses, error } = await auth.supabase!
-      .from('courses')
-      .select('*')
-      .order('created_at', { ascending: false });
+    const serviceClient = await getSupabaseServiceClient();
+    const [{ data: courses, error }, { data: mappings }] = await Promise.all([
+      auth.supabase!.from('courses').select('*').order('created_at', { ascending: false }),
+      serviceClient.from('hotmart_product_mapping').select('*').eq('active', true),
+    ]);
 
     if (error) {
       console.error('[api/admin-academy/cursos] Erro ao buscar cursos:', error);
       return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    const mappingByCourse = new Map<string, any>();
+    for (const m of mappings || []) {
+      if (m.course_id && !mappingByCourse.has(m.course_id)) {
+        mappingByCourse.set(m.course_id, m);
+      }
     }
 
     // Contar aulas, matrículas e horas assistidas reais por curso
@@ -55,8 +75,14 @@ export async function GET() {
           }
         }
 
+        const mapped = mappingByCourse.get(c.id);
+
         return {
           ...c,
+          hotmart_link: c.hotmart_link || mapped?.hotmart_link || '',
+          hotmart_product_id: c.hotmart_product_id || mapped?.hotmart_product_id || '',
+          hotmart_offer_id: c.hotmart_offer_id || mapped?.hotmart_offer_id || '',
+          hotmart_mapped: Boolean(c.hotmart_link || c.hotmart_product_id || mapped),
           totalAulas,
           enrollmentsCount: enrollRes.count || 0,
           horasAssistidas,
@@ -77,36 +103,82 @@ export async function POST(req: Request) {
 
   try {
     const body = await req.json();
-    const { title, description, thumbnail_url, duration_hours, tags } = body;
+    const { title, description, thumbnail_url, price, hotmart_link, hotmart_product_id, hotmart_offer_id } = body;
 
     if (!title) {
       return NextResponse.json({ error: 'Título do curso é obrigatório.' }, { status: 400 });
     }
 
-    // Simple slug generator
     const slug = String(title)
       .trim()
       .toLowerCase()
       .replace(/[\s_]+/g, '-')
       .replace(/[^\w-]+/g, '') + '-' + Date.now().toString().slice(-4);
 
-    const payload = {
+    const cleanLink = (hotmart_link || '').trim();
+    const cleanProdId = (hotmart_product_id || '').trim();
+    const cleanOfferId = (hotmart_offer_id || '').trim() || extractHotmartCode(cleanLink) || '';
+
+    const fullPayload: Record<string, any> = {
       title: String(title).trim(),
-      slug: slug,
+      slug,
       description: description || '',
       thumbnail_url: thumbnail_url || '',
+      price: price !== undefined ? Number(price) || 0 : 0,
       status: 'DRAFT',
     };
 
-    const { data, error } = await auth.supabase!
+    if (cleanLink) fullPayload.hotmart_link = cleanLink;
+    if (cleanProdId) fullPayload.hotmart_product_id = cleanProdId;
+    if (cleanOfferId) fullPayload.hotmart_offer_id = cleanOfferId;
+
+    let { data, error } = await auth.supabase!
       .from('courses')
-      .insert(payload)
+      .insert(fullPayload)
       .select('*')
       .single();
 
-    if (error) {
+    // Fallback caso as colunas hotmart_* ainda não tenham sido criadas em `courses`
+    if (error && /column .* does not exist/i.test(error.message)) {
+      const basePayload = {
+        title: String(title).trim(),
+        slug,
+        description: description || '',
+        thumbnail_url: thumbnail_url || '',
+        price: price !== undefined ? Number(price) || 0 : 0,
+        status: 'DRAFT',
+      };
+      const retry = await auth.supabase!.from('courses').insert(basePayload).select('*').single();
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error || !data) {
       console.error('[api/admin-academy/cursos] Erro ao criar curso:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: error?.message || 'Erro ao criar curso' }, { status: 500 });
+    }
+
+    // Sincronizar vínculo na tabela `hotmart_product_mapping`
+    if (cleanLink || cleanProdId || cleanOfferId) {
+      const serviceClient = await getSupabaseServiceClient();
+      const { data: existingMap } = await serviceClient
+        .from('hotmart_product_mapping')
+        .select('id')
+        .eq('course_id', data.id)
+        .maybeSingle();
+
+      const mapPayload: Record<string, any> = {
+        course_id: data.id,
+        hotmart_product_id: cleanProdId || null,
+        hotmart_offer_id: cleanOfferId || null,
+        active: true,
+      };
+
+      if (existingMap?.id) {
+        await serviceClient.from('hotmart_product_mapping').update(mapPayload).eq('id', existingMap.id);
+      } else {
+        await serviceClient.from('hotmart_product_mapping').insert(mapPayload);
+      }
     }
 
     return NextResponse.json({ success: true, curso: data });

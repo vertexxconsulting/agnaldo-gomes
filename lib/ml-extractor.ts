@@ -458,3 +458,4 @@ export async function fetchAndExtractMercadoLivreProduct(
 
   return parseMercadoLivreHtml(html, url, finalUrl);
 }
+

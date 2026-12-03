@@ -191,7 +191,7 @@ export default function AcademyPage() {
         const { data: onlineData } = await supabase
           .from('courses')
           .select('*')
-          .eq('is_published', true);
+          .eq('status', 'PUBLISHED');
         
         if (onlineData) {
           setOnlineCursos(onlineData);
@@ -252,7 +252,11 @@ export default function AcademyPage() {
       description: c.description,
       thumbnail_url: c.thumbnail_url || (mock ? mock.thumbnail_url : null),
       price: c.price,
+      current_price: c.current_price,
       original_price: c.original_price,
+      stripe_payment_link: c.stripe_payment_link,
+      hotmart_link: c.hotmart_link,
+      status: c.status,
       destaque: false,
       isVip: false,
       schedules: [],

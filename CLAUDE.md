@@ -79,7 +79,7 @@ O banco de dados PostgreSQL no Supabase (`salon_customers`) é o **SISTEMA MÃE*
 - **Identificadores Base**:
   - **Agnaldo Gomes**: `e47b1a20-8d3f-4e92-91bc-3a817452d901`
   - **Equipe Studio**: `f82c4d31-9a5e-4b73-82cd-4b928563e012`
-- **Script de Migração**: [`sql_scripts/05_seeds/seed_atualizar_para_uuids_reais.sql`](./sql_scripts/05_seeds/seed_atualizar_para_uuids_reais.sql).
+- **Script de Migração**: [`sql_scripts/05_seeds/seed_servicos_agnaldo_gomes.sql`](./sql_scripts/05_seeds/seed_servicos_agnaldo_gomes.sql).
 
 ---
 

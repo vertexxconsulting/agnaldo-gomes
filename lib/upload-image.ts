@@ -18,3 +18,4 @@ export async function uploadAdminImage(
 
   return String(data.url);
 }
+

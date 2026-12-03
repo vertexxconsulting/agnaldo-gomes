@@ -50,8 +50,12 @@ export function CursoCard({ curso, isEnrolled = false, isPurchasable = false, on
   // NUNCA está liberado (não pode acessar nem ver liberado), NUNCA mostra preço e NUNCA mostra botão de compra.
   // Fica estritamente como "Em breve" com cadeado.
   const hasAccess = isPublished && isEnrolled;
-  const canBuy = isPublished && !isEnrolled && isPurchasable && numPrice > 0;
-  const shouldShowPrice = canBuy;
+  const canBuy =
+    isPublished &&
+    !isEnrolled &&
+    isPurchasable &&
+    (numPrice > 0 || Boolean(curso.hotmart_link) || Boolean(curso.stripe_payment_link));
+  const shouldShowPrice = canBuy && numPrice > 0;
 
   const hasDiscount =
     shouldShowPrice &&
@@ -60,12 +64,22 @@ export function CursoCard({ curso, isEnrolled = false, isPurchasable = false, on
     typeof displayPrice === 'number' &&
     curso.original_price > displayPrice;
 
-  const handleStripeBuy = () => {
+  const handleBuyClick = () => {
     if (curso.isVip && onVipSelect) {
       onVipSelect(curso);
       return;
     }
-    
+
+    if (curso.hotmart_link && curso.hotmart_link.trim()) {
+      const baseLink = curso.hotmart_link.trim();
+      const separator = baseLink.includes('?') ? '&' : '?';
+      const targetUrl = /[?&]sck=/i.test(baseLink)
+        ? baseLink
+        : `${baseLink}${separator}sck=${encodeURIComponent(curso.id)}`;
+      window.location.href = targetUrl;
+      return;
+    }
+
     if (curso.stripe_payment_link) {
       window.location.href = curso.stripe_payment_link;
     } else {
@@ -162,7 +176,7 @@ export function CursoCard({ curso, isEnrolled = false, isPurchasable = false, on
         ) : canBuy ? (
           <button
             type="button"
-            onClick={handleStripeBuy}
+            onClick={handleBuyClick}
             className="flex w-full py-2.5 rounded-xl bg-gold hover:bg-gold-dim text-black font-bold text-sm shadow-md items-center justify-center gap-2 transition-all duration-300"
           >
             <ShoppingCart size={16} />

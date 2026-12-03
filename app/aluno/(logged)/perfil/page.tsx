@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { User, Mail, Phone, Lock, Trophy, Flame, Star, Award } from 'lucide-react';
+import { User, Mail, Phone, Lock, Trophy, Flame, Star, Award, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/Button';
 import { supabase } from '@/lib/supabase';
 
@@ -35,6 +35,13 @@ export default function PerfilAlunoPage() {
   const [nome, setNome] = useState('');
   const [email, setEmail] = useState('');
   const [telefone, setTelefone] = useState('');
+
+  // Troca opcional de senha pelo próprio aluno
+  const [novaSenha, setNovaSenha] = useState('');
+  const [confirmarSenha, setConfirmarSenha] = useState('');
+  const [mostrarSenha, setMostrarSenha] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   useEffect(() => {
     const carregarPerfil = async () => {
@@ -183,6 +190,37 @@ export default function PerfilAlunoPage() {
     }
   };
 
+  const handleAlterarSenha = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordFeedback(null);
+
+    if (!novaSenha || novaSenha.length < 6) {
+      setPasswordFeedback({ type: 'error', message: 'A nova senha deve ter pelo menos 6 caracteres.' });
+      return;
+    }
+    if (novaSenha !== confirmarSenha) {
+      setPasswordFeedback({ type: 'error', message: 'A confirmação de senha não confere.' });
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: novaSenha });
+      if (error) {
+        setPasswordFeedback({ type: 'error', message: error.message || 'Não foi possível alterar a senha.' });
+      } else {
+        setNovaSenha('');
+        setConfirmarSenha('');
+        setPasswordFeedback({ type: 'success', message: 'Sua senha foi atualizada com sucesso!' });
+        setTimeout(() => setPasswordFeedback(null), 5000);
+      }
+    } catch {
+      setPasswordFeedback({ type: 'error', message: 'Erro inesperado ao alterar a senha.' });
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex flex-col min-h-screen bg-[#141414] px-4 sm:px-8 lg:px-16 pt-10 pb-20">
@@ -297,6 +335,85 @@ export default function PerfilAlunoPage() {
                 </Button>
               </div>
             </div>
+
+            {/* Card Opcional de Troca de Senha */}
+            <form
+              id="alterar-senha"
+              onSubmit={handleAlterarSenha}
+              className="bg-white/5 border border-white/10 rounded-xl p-6 scroll-mt-24"
+            >
+              <div className="flex items-center gap-2.5 mb-2">
+                <Lock size={18} className="text-gold" />
+                <h2 className="text-xl font-bold text-foreground">Alterar Senha</h2>
+              </div>
+              <p className="text-sm text-white/60 mb-6">
+                Caso deseje substituir sua senha inicial por uma senha personalizada de sua preferência, preencha abaixo.
+              </p>
+
+              {passwordFeedback && (
+                <div
+                  className={`mb-5 p-3.5 rounded-lg text-sm border flex items-center gap-2.5 transition-all ${
+                    passwordFeedback.type === 'success'
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                      : 'bg-red-500/10 border-red-500/30 text-red-400'
+                  }`}
+                >
+                  <span>{passwordFeedback.message}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-white/70 mb-1">Nova Senha</label>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+                      <Lock size={16} className="text-white/40" />
+                    </div>
+                    <input
+                      type={mostrarSenha ? 'text' : 'password'}
+                      value={novaSenha}
+                      onChange={e => setNovaSenha(e.target.value)}
+                      placeholder="Mínimo de 6 caracteres"
+                      className="w-full bg-black/50 border border-white/10 rounded-lg py-2.5 pl-10 pr-10 text-foreground placeholder:text-white/20 focus:outline-none focus:border-gold transition-colors"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setMostrarSenha(v => !v)}
+                      className="absolute inset-y-0 right-0 pr-3 flex items-center text-white/40 hover:text-white/80 transition-colors"
+                      aria-label={mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'}
+                    >
+                      {mostrarSenha ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-white/70 mb-1">Confirmar Nova Senha</label>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+                      <Lock size={16} className="text-white/40" />
+                    </div>
+                    <input
+                      type={mostrarSenha ? 'text' : 'password'}
+                      value={confirmarSenha}
+                      onChange={e => setConfirmarSenha(e.target.value)}
+                      placeholder="Repita a nova senha"
+                      className="w-full bg-black/50 border border-white/10 rounded-lg py-2.5 pl-10 pr-4 text-foreground placeholder:text-white/20 focus:outline-none focus:border-gold transition-colors"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-6 pt-6 border-t border-white/10 flex justify-end">
+                <Button
+                  type="submit"
+                  variant="outline"
+                  disabled={savingPassword || !novaSenha || !confirmarSenha}
+                >
+                  {savingPassword ? 'Atualizando...' : 'Atualizar Senha'}
+                </Button>
+              </div>
+            </form>
 
           </div>
 

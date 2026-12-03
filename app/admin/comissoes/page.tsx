@@ -21,7 +21,8 @@ import {
   fetchComissoes, fetchParcelasPendentes, pagarParcela, pagarLoteParcelas,
   fetchProfissionais, fetchServicos, atualizarProfissional,
   fetchTaxasPagamento, salvarTaxaPagamento, excluirTaxaPagamento,
-  salvarConfigTaxas, alternarStatusTaxa, calcularTaxaMaquininha
+  salvarConfigTaxas, alternarStatusTaxa, calcularTaxaMaquininha,
+  salvarValeSaque, fetchValesSaque
 } from '@/lib/supabase-queries';
 import type {
   RegraComissao, Comissao, ParcelaComissao, FormaPagamento,
@@ -39,7 +40,7 @@ const fmtDate = (d: string) => {
   return `${dia}/${mes}/${ano}`;
 };
 
-type Aba = 'resumo' | 'fechamento' | 'recebiveis' | 'parcelas' | 'historico' | 'regras' | 'taxas';
+type Aba = 'resumo' | 'fechamento' | 'recebiveis' | 'parcelas' | 'historico' | 'regras' | 'taxas' | 'vales';
 
 const PAGAMENTO_CONFIG: Record<FormaPagamento, { label: string; icon: typeof Banknote; cor: string; badge: string }> = {
   DINHEIRO: { label: 'Dinheiro', icon: Banknote, cor: 'text-black italic', badge: 'Imediato' },
@@ -259,6 +260,13 @@ export default function ComissoesPage() {
   const [reciboModalData, setReciboModalData] = useState<any | null>(null);
   const [whatsAppCopiado, setWhatsAppCopiado] = useState(false);
 
+  // Estados de Vale/Saque
+  const [valesSaque, setValesSaque] = useState<Comissao[]>([]);
+  const [showValeModal, setShowValeModal] = useState(false);
+  const [formVale, setFormVale] = useState({ professional_id: '', valor: '', observacoes: '', paymentMethod: 'DINHEIRO' as FormaPagamento });
+  const [salvandoVale, setSalvandoVale] = useState(false);
+  const [erroVale, setErroVale] = useState<string | null>(null);
+
   // Estados dos Recebíveis por Período
   const semanaAtualPadrao = useMemo(() => getSemanaRange(), []);
   const [periodoTipo, setPeriodoTipo] = useState<'esta_semana' | 'semana_passada' | 'proxima_semana' | 'este_mes' | 'mes_passado' | 'custom'>('esta_semana');
@@ -399,6 +407,7 @@ export default function ComissoesPage() {
     setParcelas(parcs as any);
     setTaxas(taxasData.taxas);
     setDescontarTaxaComissao(taxasData.config.descontarTaxaComissao);
+    await carregarValesSaque();
 
     if (taxasData.taxas.length > 0) {
       const defaultCard = taxasData.taxas.find(t => t.payment_type === 'credito' && t.active) || taxasData.taxas[0];
@@ -747,6 +756,59 @@ export default function ComissoesPage() {
     setFechandoLote(false);
   };
 
+  const abrirValeModal = () => {
+    setErroVale(null);
+    setFormVale({ professional_id: '', valor: '', observacoes: '', paymentMethod: 'DINHEIRO' });
+    setShowValeModal(true);
+  };
+
+  const salvarValeSaqueHandler = async () => {
+    if (isReadOnly) { alert('Ação bloqueada: seu perfil possui permissão somente de leitura em Comissões.'); return; }
+    setErroVale(null);
+    if (!formVale.professional_id) {
+      setErroVale('Selecione um profissional.');
+      return;
+    }
+    const valorNum = parseFloat(formVale.valor.replace(',', '.'));
+    if (isNaN(valorNum) || valorNum <= 0) {
+      setErroVale('Informe um valor válido.');
+      return;
+    }
+    setSalvandoVale(true);
+    const res = await salvarValeSaque({
+      professionalId: formVale.professional_id,
+      valor: valorNum,
+      observacoes: formVale.observacoes || undefined,
+      paymentMethod: formVale.paymentMethod,
+    });
+    setSalvandoVale(false);
+    if (!res.ok) {
+      setErroVale(res.error || 'Erro ao registrar vale/saque.');
+      return;
+    }
+    setShowValeModal(false);
+    setFormVale({ professional_id: '', valor: '', observacoes: '', paymentMethod: 'DINHEIRO' });
+    await carregarValesSaque();
+  };
+
+  const carregarValesSaque = async () => {
+    const data = await fetchValesSaque();
+    setValesSaque(data);
+  };
+
+  const marcarValePago = async (parcelaId: string) => {
+    if (isReadOnly) { alert('Ação bloqueada: seu perfil possui permissão somente de leitura em Comissões.'); return; }
+    setPagando(parcelaId);
+    const res = await pagarParcela(parcelaId);
+    if (res.ok) {
+      await carregarValesSaque();
+      await carregarDados();
+    } else {
+      alert(`Erro: ${res.error}`);
+    }
+    setPagando(null);
+  };
+
   const abrirRegra = (r?: RegraComissao, profIdDefault?: string) => {
     setErroModal(null);
     if (r) {
@@ -847,6 +909,7 @@ export default function ComissoesPage() {
     { id: 'historico', label: 'Histórico', icon: CreditCard, badge: comissoes.length },
     { id: 'regras', label: isRestrictedProfissional ? 'Minhas Comissões (% Serviço)' : 'Regras de Comissão', icon: DollarSign, badge: regras.length },
     ...(!isRestrictedProfissional ? [{ id: 'taxas', label: 'Taxas e Maquininhas', icon: Banknote, badge: taxas.filter(t => t.active).length }] : []),
+    ...(!isRestrictedProfissional ? [{ id: 'vales', label: 'Vales / Saques', icon: DollarSign, badge: valesSaque.filter(v => v.parcelas?.some(p => p.status === 'PENDING')).length }] : []),
   ];
 
   if (acessoNegado) {
@@ -2640,6 +2703,120 @@ export default function ComissoesPage() {
           </div>
         )}
 
+        {!loading && aba === 'vales' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+              <div>
+                <h3 className="text-xl font-bold font-serif flex items-center gap-2 text-foreground">
+                  <DollarSign className="text-foreground" size={22} />
+                  Vales / Saques
+                </h3>
+                <p className="text-xs text-foreground/60 mt-1 max-w-2xl leading-relaxed">
+                  Registre um vale ou saque para o profissional. O valor é lançado como comissão negativa 
+                  e abate do saldo total a receber. Pode ser quitado posteriormente como qualquer parcela.
+                </p>
+              </div>
+
+              <Button
+                variant="primary"
+                disabled={isReadOnly}
+                onClick={abrirValeModal}
+                className={`shrink-0 flex items-center gap-2 shadow-lg shadow-gold/10 ${isReadOnly ? 'opacity-50 cursor-not-allowed' : ''}`}
+              >
+                <Plus size={16} /> Novo Vale / Saque
+              </Button>
+            </div>
+
+            {/* Resumo de Vales Pendentes */}
+            <CardGlass className="p-5 border-l-4 border-l-amber-400 bg-gradient-to-r from-amber/5 via-transparent to-transparent">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div className="p-3 rounded-xl bg-[var(--background)] border border-[var(--border-subtle)]">
+                  <p className="text-[10px] uppercase font-bold text-foreground/50 mb-1">Total Registrado</p>
+                  <p className="text-lg font-bold font-mono text-foreground">
+                    {fmt(valesSaque.reduce((acc, v) => acc + (v.total_commission || 0), 0))}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-[var(--background)] border border-[var(--border-subtle)]">
+                  <p className="text-[10px] uppercase font-bold text-foreground/50 mb-1">Pendentes</p>
+                  <p className="text-lg font-bold font-mono text-foreground">
+                    {fmt(valesSaque.reduce((acc, v) => acc + ((v.parcelas ?? []).filter((p: any) => p.status === 'PENDING').reduce((s: number, p: any) => s + p.amount, 0) || 0), 0))}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-[var(--background)] border border-[var(--border-subtle)]">
+                  <p className="text-[10px] uppercase font-bold text-foreground/50 mb-1">Quitados</p>
+                  <p className="text-lg font-bold font-mono text-foreground">
+                    {fmt(valesSaque.reduce((acc, v) => acc + ((v.parcelas ?? []).filter((p: any) => p.status === 'PAID').reduce((s: number, p: any) => s + Math.abs(p.amount), 0) || 0), 0))}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-[var(--background)] border border-[var(--border-subtle)]">
+                  <p className="text-[10px] uppercase font-bold text-foreground/50 mb-1">Total de Lançamentos</p>
+                  <p className="text-lg font-bold font-mono text-foreground">
+                    {valesSaque.length}
+                  </p>
+                </div>
+              </div>
+            </CardGlass>
+
+            {/* Tabela de Vales / Saques */}
+            <div className="border border-[var(--border-subtle)] rounded-lg overflow-hidden">
+              <div className="bg-[var(--background)] px-4 py-2 border-b border-[var(--border-subtle)] text-xs font-bold uppercase tracking-wider text-foreground/60 flex justify-between">
+                <span>Profissional</span>
+                <span className="text-right">Valor</span>
+                <span className="text-right">Status</span>
+                <span className="text-right">Ação</span>
+              </div>
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {valesSaque.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-foreground/40 border-b border-[var(--border-subtle)]">
+                    Nenhum vale ou saque registrado.
+                  </div>
+                ) : (
+                  valesSaque.map((vale: Comissao) => {
+                    const pendente = ((vale.parcelas ?? []).filter((p: any) => p.status === 'PENDING').length > 0);
+                    const parcelaPendente = vale.parcelas?.find((p: any) => p.status === 'PENDING');
+                    return (
+                      <div key={vale.id} className="px-4 py-3 flex items-center justify-between text-sm hover:bg-foreground/2 transition-colors">
+                        <div className="flex items-center gap-3">
+                          <div className="w-8 h-8 rounded-full bg-amber-100 text-amber-800 flex items-center justify-center text-xs font-bold border border-amber-200">
+                            $
+                          </div>
+                          <div>
+                            <p className="font-semibold text-foreground">{getProfNome(vale.professional_id)}</p>
+                            <p className="text-xs text-foreground/50">{fmtDate(vale.created_at)} • {PAGAMENTO_CONFIG[vale.payment_method as FormaPagamento]?.label ?? vale.payment_method}</p>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <p className="font-bold text-foreground font-mono">{fmt(vale.total_commission || 0)}</p>
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                            pendente ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          }`}>
+                            {pendente ? 'Pendente' : 'Quitado'}
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          {pendente && parcelaPendente ? (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={isReadOnly || pagando === parcelaPendente.id}
+                              onClick={() => marcarValePago(parcelaPendente.id)}
+                              className={`text-xs ${isReadOnly ? 'opacity-50 cursor-not-allowed' : ''}`}
+                            >
+                              {pagando === parcelaPendente.id ? 'Pagando...' : 'Quitar'}
+                            </Button>
+                          ) : (
+                            <span className="text-xs text-foreground/50">—</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
       {/* MODAL: RECIBO / EXTRATO DE FECHAMENTO SEMANAL */}
       {reciboModalData && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 print:p-0">
@@ -3049,9 +3226,109 @@ export default function ComissoesPage() {
                 {salvandoTaxa ? 'Salvando...' : taxaEmEdicao ? 'Salvar Alterações' : 'Criar Regra'}
               </Button>
             </div>
+            </CardGlass>
+          </div>
+        )}
+
+      {/* MODAL: VALE / SAQUE */}
+      {showValeModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <CardGlass className="w-full max-w-md p-6 animate-in fade-in zoom-in-95 border border-gold/30 shadow-2xl">
+            <div className="flex justify-between items-center mb-5 border-b border-[var(--border-subtle)] pb-3">
+              <h3 className="text-xl font-bold font-serif flex items-center gap-2 text-foreground">
+                <DollarSign size={20} className="text-foreground" />
+                Novo Vale / Saque
+              </h3>
+              <button onClick={() => setShowValeModal(false)} className="text-foreground/50 hover:text-foreground">
+                <X size={20} />
+              </button>
+            </div>
+
+            {erroVale && (
+              <div className="mb-4 p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs leading-relaxed">
+                <strong>Atenção:</strong> {erroVale}
+              </div>
+            )}
+
+            <div className="space-y-4 text-sm">
+              <div>
+                <label className="block text-xs text-foreground/60 mb-1 font-semibold">Profissional *</label>
+                <select
+                  value={formVale.professional_id}
+                  onChange={e => setFormVale(f => ({ ...f, professional_id: e.target.value }))}
+                  className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-2.5 text-sm focus:outline-none focus:border-gold font-medium"
+                  required
+                >
+                  <option value="">Selecione o profissional...</option>
+                  {profissionais.map(p => (
+                    <option key={p.id} value={p.id}>
+                      {p.nome} ({getProfCategoria(p.id)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs text-foreground/60 mb-1 font-semibold">Valor do Vale/Saque (R$) *</label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-foreground/40 text-xs font-bold">R$</span>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.05"
+                    value={formVale.valor}
+                    onChange={e => setFormVale(f => ({ ...f, valor: e.target.value }))}
+                    placeholder="Ex: 150,00"
+                    className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-2.5 pl-9 pr-3 text-sm font-mono focus:outline-none focus:border-gold"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-foreground/60 mb-1 font-semibold">Forma de Pagamento *</label>
+                <select
+                  value={formVale.paymentMethod}
+                  onChange={e => setFormVale(f => ({ ...f, paymentMethod: e.target.value as FormaPagamento }))}
+                  className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-2.5 text-sm focus:outline-none focus:border-gold font-medium"
+                >
+                  {Object.entries(PAGAMENTO_CONFIG).map(([key, cfg]) => (
+                    <option key={key} value={key as FormaPagamento}>
+                      {cfg.label} {cfg.badge === 'Imediato' ? '(Liberado Imediato)' : '(D+30)'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs text-foreground/60 mb-1 font-semibold">Observação (opcional)</label>
+                <input
+                  type="text"
+                  value={formVale.observacoes}
+                  onChange={e => setFormVale(f => ({ ...f, observacoes: e.target.value }))}
+                  placeholder="Ex: Adiantamento de semana, empréstimo, etc."
+                  className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-2.5 text-sm focus:outline-none focus:border-gold"
+                />
+              </div>
+
+              <div className="p-3 bg-amber/5 border border-amber-100 rounded-lg text-xs text-foreground/70 leading-relaxed">
+                <strong>Como funciona:</strong> O valor será registrado como uma comissão negativa (abatimento) 
+                no saldo do profissional. O lançamento aparecerá como parcela pendente e poderá ser quitado 
+                posteriormente nesta mesma tela.
+              </div>
+            </div>
+
+            <div className="flex gap-3 mt-6 pt-3 border-t border-[var(--border-subtle)]">
+              <Button variant="ghost" className="flex-1" onClick={() => setShowValeModal(false)}>
+                Cancelar
+              </Button>
+              <Button variant="primary" className="flex-1" onClick={salvarValeSaqueHandler} disabled={salvandoVale || isReadOnly}>
+                {salvandoVale ? 'Registrando...' : 'Registrar Vale / Saque'}
+              </Button>
+            </div>
           </CardGlass>
         </div>
       )}
+
     </div>
   );
 }

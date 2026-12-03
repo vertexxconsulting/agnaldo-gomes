@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { Plus, Search, Edit2, Trash2, Loader2, Globe, EyeOff, CheckCircle2, Sparkles } from 'lucide-react';
+import { Plus, Search, Edit2, Trash2, Loader2, Globe, EyeOff, CheckCircle2, Link2 } from 'lucide-react';
 import { Button } from '@/components/Button';
 import { Modal } from '@/components/ui/Modal';
 
@@ -13,6 +13,10 @@ interface Curso {
   slug: string;
   description: string;
   thumbnail_url: string;
+  price?: number;
+  hotmart_link?: string;
+  hotmart_product_id?: string;
+  hotmart_mapped?: boolean;
   status: string;
   created_at: string;
 }
@@ -46,6 +50,9 @@ export default function AdminCursosPage() {
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [cursoTitleInput, setCursoTitleInput] = useState('');
+  const [cursoPriceInput, setCursoPriceInput] = useState('');
+  const [cursoHotlinkInput, setCursoHotlinkInput] = useState('');
+  const [cursoHotmartProdIdInput, setCursoHotmartProdIdInput] = useState('');
 
   const handleCreateSubmit = async () => {
     if (!cursoTitleInput.trim()) return;
@@ -56,11 +63,19 @@ export default function AdminCursosPage() {
       const res = await fetch('/api/admin-academy/cursos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: cursoTitleInput.trim() }),
+        body: JSON.stringify({
+          title: cursoTitleInput.trim(),
+          price: cursoPriceInput ? parseFloat(cursoPriceInput) || 0 : 0,
+          hotmart_link: cursoHotlinkInput.trim(),
+          hotmart_product_id: cursoHotmartProdIdInput.trim(),
+        }),
       });
       if (res.ok) {
         const data = await res.json();
         setCursoTitleInput('');
+        setCursoPriceInput('');
+        setCursoHotlinkInput('');
+        setCursoHotmartProdIdInput('');
         router.push(`/admin-academy/cursos/${data.curso.id}`);
       } else {
         const err = await res.json();
@@ -237,6 +252,13 @@ export default function AdminCursosPage() {
                   {curso.title}
                 </h3>
 
+                {(curso.hotmart_mapped || curso.hotmart_link) && (
+                  <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-gold">
+                    <Link2 size={12} />
+                    <span>Hotmart Atrelado</span>
+                  </div>
+                )}
+
                 {/* Botões de Ação Direta no Card */}
                 <div className="mt-auto pt-4 space-y-2 border-t border-[var(--border-subtle)]">
                   {isPublished ? (
@@ -297,17 +319,60 @@ export default function AdminCursosPage() {
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         title="Novo Curso"
-        description="Dê um título inicial ao seu novo curso."
+        description="Informe o título e, se desejar, já atrele o HotLink e o valor da Hotmart."
       >
         <div className="space-y-4 pt-2">
-          <input
-            type="text"
-            placeholder="Título do novo curso"
-            value={cursoTitleInput}
-            onChange={e => setCursoTitleInput(e.target.value)}
-            className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border-subtle)] text-foreground focus:border-gold outline-none text-sm"
-            onKeyDown={e => e.key === 'Enter' && handleCreateSubmit()}
-          />
+          <div>
+            <label className="block text-xs font-semibold text-foreground/70 mb-1">Título do Curso *</label>
+            <input
+              type="text"
+              placeholder="Ex: Formação em Cortes Avançados"
+              value={cursoTitleInput}
+              onChange={e => setCursoTitleInput(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border-subtle)] text-foreground focus:border-gold outline-none text-sm"
+              onKeyDown={e => e.key === 'Enter' && handleCreateSubmit()}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-foreground/70 mb-1">Valor do Curso (R$)</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder="Ex: 497.00"
+                value={cursoPriceInput}
+                onChange={e => setCursoPriceInput(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border-subtle)] text-foreground focus:border-gold outline-none text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-foreground/70 mb-1">ID Produto Hotmart (Opcional)</label>
+              <input
+                type="text"
+                placeholder="Ex: 4829102"
+                value={cursoHotmartProdIdInput}
+                onChange={e => setCursoHotmartProdIdInput(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border-subtle)] text-foreground focus:border-gold outline-none text-sm"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-foreground/70 mb-1">HotLink da Hotmart (Checkout)</label>
+            <input
+              type="url"
+              placeholder="https://pay.hotmart.com/..."
+              value={cursoHotlinkInput}
+              onChange={e => setCursoHotlinkInput(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border-subtle)] text-foreground focus:border-gold outline-none text-sm"
+            />
+            <p className="text-[11px] text-foreground/50 mt-1">
+              Ao colar o HotLink de pagamento da Hotmart, o sistema extrai o código da oferta e já atrela este curso automaticamente.
+            </p>
+          </div>
+
           <div className="flex gap-3 pt-2">
             <button
               onClick={() => setIsModalOpen(false)}

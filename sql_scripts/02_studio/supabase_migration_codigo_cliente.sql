@@ -36,3 +36,6 @@ BEGIN
     -- Configurar a coluna para usar a sequência por padrão
     ALTER TABLE salon_customers ALTER COLUMN codigo SET DEFAULT nextval('salon_customers_codigo_seq');
 END $$;
+
+-- Índice para buscas rápidas por código
+CREATE INDEX IF NOT EXISTS idx_salon_customers_codigo ON public.salon_customers(codigo);

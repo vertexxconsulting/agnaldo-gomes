@@ -2715,6 +2715,88 @@ export async function pagarLoteParcelas(parcelaIds: string[]): Promise<{ ok: boo
   }
 }
 
+/** Busca vales/saques (comissões sem appointment_id, ou seja, não vinculadas a atendimento) */
+export async function fetchValesSaque(professionalId?: string): Promise<Comissao[]> {
+  try {
+    let q = supabase.from(TBL_COM.commissions).select('*').is('appointment_id', null).order('created_at', { ascending: false });
+    if (professionalId) q = q.eq('professional_id', professionalId);
+    const { data, error } = await q;
+    if (error) {
+      logSupabaseError('[fetchValesSaque]', error);
+      return [];
+    }
+    if (!data || data.length === 0) return [];
+    const comissoes = (data ?? [])
+      .map(mapComissao)
+      .filter((c: Comissao) => !professionalId || c.professional_id === professionalId);
+    if (comissoes.length > 0) {
+      const ids = comissoes.map((c: any) => c.id);
+      const { data: parcData } = await supabase.from(TBL_COM.installments).select('*').in('commission_id', ids).order('installment_number');
+      const parcMap = new Map<string, ParcelaComissao[]>();
+      (parcData ?? []).forEach((r: any) => {
+        const p = mapParcela(r);
+        if (!parcMap.has(p.commission_id)) parcMap.set(p.commission_id, []);
+        parcMap.get(p.commission_id)!.push(p);
+      });
+      comissoes.forEach((c: any) => { c.parcelas = parcMap.get(c.id) ?? []; });
+    }
+    return comissoes;
+  } catch {
+    return [];
+  }
+}
+
+/** Registra um vale/saque: comissão com valor negativo que abate do saldo do profissional */
+export async function salvarValeSaque(params: {
+  professionalId: string;
+  valor: number;
+  observacoes?: string;
+  paymentMethod?: FormaPagamento;
+}): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const valorAbs = Math.abs(Number(params.valor));
+    const valorNeg = -valorAbs;
+    const metodo = params.paymentMethod || 'DINHEIRO';
+    const dueDate = new Date().toISOString().split('T')[0];
+    const notes = params.observacoes ? `VALE/SAQUE: ${params.observacoes}` : 'VALE/SAQUE';
+
+    const { data: com, error: comErr } = await supabase.from(TBL_COM.commissions).insert({
+      appointment_id: null,
+      professional_id: params.professionalId,
+      total_amount: 0,
+      commission_pct: 0,
+      total_commission: valorNeg,
+      installments: 1,
+      payment_method: metodo,
+      status: 'PENDING',
+    }).select('id').single();
+
+    if (comErr || !com?.id) {
+      logSupabaseError('[salvarValeSaque insert]', comErr);
+      return { ok: false, error: comErr?.message };
+    }
+
+    const { error: parcErr } = await supabase.from(TBL_COM.installments).insert({
+      commission_id: com.id,
+      installment_number: 1,
+      amount: valorNeg,
+      due_date: dueDate,
+      status: 'PENDING',
+      notes: notes,
+    });
+
+    if (parcErr) {
+      logSupabaseError('[salvarValeSaque parcela]', parcErr);
+      await supabase.from(TBL_COM.commissions).delete().eq('id', com.id);
+      return { ok: false, error: parcErr.message };
+    }
+
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err.message };
+  }
+}
+
 // ── COMANDA DIGITAL (PAINEL DO PROFISSIONAL) ───────────────
 
 function mapItemComanda(r: Row, vendedoresMap?: Record<string, { profissional_id?: string; profissional_nome?: string }>, defaultProfId?: string): ItemComanda {

@@ -90,7 +90,7 @@ export default function CatalogPage() {
           const isEnrolled = enrolledIds.has(curso.id);
           const isPublished = curso.status ? curso.status === 'PUBLISHED' : (curso.is_published ?? (curso.status !== 'DRAFT'));
           const numPrice = typeof curso.price === 'number' ? curso.price : parseFloat(String(curso.price || '0'));
-          const hasPaymentOption = Boolean(curso.stripe_payment_link) || numPrice > 0;
+          const hasPaymentOption = Boolean(curso.hotmart_link) || Boolean(curso.stripe_payment_link) || numPrice > 0;
           const locked = !isEnrolled;
 
           return (
