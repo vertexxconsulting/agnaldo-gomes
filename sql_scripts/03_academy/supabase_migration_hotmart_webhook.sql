@@ -125,8 +125,9 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql IMMUTABLE;
 
--- Trigger: ao salvar `hotmart_link` ou `hotmart_product_id` em um Curso no painel da Academy,
+-- Trigger: APÓS inserir ou atualizar `hotmart_link` / `hotmart_product_id` em um Curso,
 -- sincroniza automaticamente o vínculo na tabela `public.hotmart_product_mapping`!
+-- (AFTER INSERT OR UPDATE garante que o `NEW.id` já exista em `courses` sem violar FK)
 CREATE OR REPLACE FUNCTION public.sync_course_to_hotmart_mapping()
 RETURNS trigger AS $$
 DECLARE
@@ -140,11 +141,6 @@ BEGIN
   v_extracted_offer := public.extract_hotmart_code_from_link(v_final_link);
   v_final_offer := COALESCE(NULLIF(TRIM(COALESCE(NEW.hotmart_offer_id, '')), ''), v_extracted_offer);
   v_final_prod := NULLIF(TRIM(COALESCE(NEW.hotmart_product_id, '')), '');
-
-  -- Preenche hotmart_offer_id no próprio curso se extraído do link
-  IF v_final_offer IS NOT NULL AND (NEW.hotmart_offer_id IS NULL OR TRIM(NEW.hotmart_offer_id) = '') THEN
-    NEW.hotmart_offer_id := v_final_offer;
-  END IF;
 
   IF v_final_link IS NOT NULL OR v_final_offer IS NOT NULL OR v_final_prod IS NOT NULL THEN
     SELECT id INTO v_existing_id
@@ -176,7 +172,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS trg_sync_course_hotmart_mapping ON public.courses;
 CREATE TRIGGER trg_sync_course_hotmart_mapping
-  BEFORE INSERT OR UPDATE OF hotmart_link, hotmart_product_id, hotmart_offer_id
+  AFTER INSERT OR UPDATE OF hotmart_link, hotmart_product_id, hotmart_offer_id
   ON public.courses
   FOR EACH ROW
   EXECUTE FUNCTION public.sync_course_to_hotmart_mapping();

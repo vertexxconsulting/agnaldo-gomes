@@ -119,7 +119,9 @@ export async function POST(req: Request) {
     const cleanProdId = (hotmart_product_id || '').trim();
     const cleanOfferId = (hotmart_offer_id || '').trim() || extractHotmartCode(cleanLink) || '';
 
-    const fullPayload: Record<string, any> = {
+    // 1. Inserir primeiro o curso base sem campos hotmart_* para que o ID já exista em `courses`
+    // antes de qualquer trigger/vínculo em `hotmart_product_mapping` (evita violação de FK no BEFORE INSERT)
+    const basePayload = {
       title: String(title).trim(),
       slug,
       description: description || '',
@@ -128,38 +130,35 @@ export async function POST(req: Request) {
       status: 'DRAFT',
     };
 
-    if (cleanLink) fullPayload.hotmart_link = cleanLink;
-    if (cleanProdId) fullPayload.hotmart_product_id = cleanProdId;
-    if (cleanOfferId) fullPayload.hotmart_offer_id = cleanOfferId;
-
     let { data, error } = await auth.supabase!
       .from('courses')
-      .insert(fullPayload)
+      .insert(basePayload)
       .select('*')
       .single();
-
-    // Fallback caso as colunas hotmart_* ainda não tenham sido criadas em `courses`
-    if (error && /column .* does not exist/i.test(error.message)) {
-      const basePayload = {
-        title: String(title).trim(),
-        slug,
-        description: description || '',
-        thumbnail_url: thumbnail_url || '',
-        price: price !== undefined ? Number(price) || 0 : 0,
-        status: 'DRAFT',
-      };
-      const retry = await auth.supabase!.from('courses').insert(basePayload).select('*').single();
-      data = retry.data;
-      error = retry.error;
-    }
 
     if (error || !data) {
       console.error('[api/admin-academy/cursos] Erro ao criar curso:', error);
       return NextResponse.json({ error: error?.message || 'Erro ao criar curso' }, { status: 500 });
     }
 
-    // Sincronizar vínculo na tabela `hotmart_product_mapping`
+    // 2. Se informou dados da Hotmart na criação, atualizar o curso já existente e sincronizar `hotmart_product_mapping`
     if (cleanLink || cleanProdId || cleanOfferId) {
+      const hotmartUpdate: Record<string, any> = {};
+      if (cleanLink) hotmartUpdate.hotmart_link = cleanLink;
+      if (cleanProdId) hotmartUpdate.hotmart_product_id = cleanProdId;
+      if (cleanOfferId) hotmartUpdate.hotmart_offer_id = cleanOfferId;
+
+      const { data: updatedCourse, error: updateErr } = await auth.supabase!
+        .from('courses')
+        .update(hotmartUpdate)
+        .eq('id', data.id)
+        .select('*')
+        .single();
+
+      if (!updateErr && updatedCourse) {
+        data = updatedCourse;
+      }
+
       const serviceClient = await getSupabaseServiceClient();
       const { data: existingMap } = await serviceClient
         .from('hotmart_product_mapping')
@@ -171,13 +170,25 @@ export async function POST(req: Request) {
         course_id: data.id,
         hotmart_product_id: cleanProdId || null,
         hotmart_offer_id: cleanOfferId || null,
+        hotmart_link: cleanLink || null,
         active: true,
       };
 
       if (existingMap?.id) {
-        await serviceClient.from('hotmart_product_mapping').update(mapPayload).eq('id', existingMap.id);
+        const { error: mapErr } = await serviceClient
+          .from('hotmart_product_mapping')
+          .update(mapPayload)
+          .eq('id', existingMap.id);
+        if (mapErr && /column .*hotmart_link.* does not exist/i.test(mapErr.message)) {
+          delete mapPayload.hotmart_link;
+          await serviceClient.from('hotmart_product_mapping').update(mapPayload).eq('id', existingMap.id);
+        }
       } else {
-        await serviceClient.from('hotmart_product_mapping').insert(mapPayload);
+        const { error: mapErr } = await serviceClient.from('hotmart_product_mapping').insert(mapPayload);
+        if (mapErr && /column .*hotmart_link.* does not exist/i.test(mapErr.message)) {
+          delete mapPayload.hotmart_link;
+          await serviceClient.from('hotmart_product_mapping').insert(mapPayload);
+        }
       }
     }
 
