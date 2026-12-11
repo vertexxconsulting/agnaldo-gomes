@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
-import { getArea, getUserRole, isOwner, AREA_ROLES, LOGIN_BY_AREA, ROLES, Role } from '@/lib/auth';
+import { getArea, getUserRole, getRoleHome, isOwner, AREA_ROLES, LOGIN_BY_AREA, ROLES, Role } from '@/lib/auth';
 import { maintenanceMode } from '@/lib/maintenance';
 
 /**
@@ -23,6 +23,7 @@ import { maintenanceMode } from '@/lib/maintenance';
 const PUBLIC_ROUTES = [
   '/',
   '/login',
+  '/logout',
   '/admin/login',
   '/admin-academy/login',
   '/admin-loja/login',
@@ -97,7 +98,7 @@ export async function proxy(request: NextRequest) {
 
   // Rotas que NÃO devem ser reescritas para /admin/* no subdomínio admin
   const ADMIN_SKIP_REWRITES = [
-    '/login', '/hub', '/loja', '/agendamento', '/academy', '/aluno',
+    '/login', '/logout', '/hub', '/loja', '/agendamento', '/academy', '/aluno',
     '/studio', '/sobre', '/contato', '/perfil', '/proposta',
     '/esqueci-senha', '/atualizar-senha', '/signup', '/reset-password',
     '/politica-de-privacidade', '/termos-de-uso', '/maintenance',
@@ -119,7 +120,7 @@ export async function proxy(request: NextRequest) {
       return NextResponse.redirect(`${scheme}://admin.${baseDomain}${subPath}`);
     }
     const AGENDA_SKIP_REWRITES = [
-      '/agendamento', '/hub', '/login', '/esqueci-senha', '/atualizar-senha', '/reset-password',
+      '/agendamento', '/hub', '/login', '/logout', '/esqueci-senha', '/atualizar-senha', '/reset-password',
     ];
     const skipAgendaRewrite = AGENDA_SKIP_REWRITES.some(
       (r) => pathname === r || pathname.startsWith(r + '/')
@@ -136,7 +137,7 @@ export async function proxy(request: NextRequest) {
       return NextResponse.redirect(redirectUrl);
     }
     const LOJA_SKIP_REWRITES = [
-      '/loja', '/admin-loja', '/hub', '/login', '/academy', '/aluno', '/agendamento',
+      '/loja', '/admin-loja', '/hub', '/login', '/logout', '/academy', '/aluno', '/agendamento',
       '/perfil', '/esqueci-senha', '/atualizar-senha', '/reset-password', '/maintenance',
     ];
     const skipLojaRewrite = LOJA_SKIP_REWRITES.some(
@@ -154,6 +155,7 @@ export async function proxy(request: NextRequest) {
       return NextResponse.redirect(redirectUrl);
     }
     const ACADEMY_SKIP_REWRITES = [
+      '/logout',
       '/academy',
       '/aluno',
       '/admin-academy',
@@ -249,9 +251,17 @@ export async function proxy(request: NextRequest) {
 
   // /hub e /admin aceitam tanto o admin quanto a secretária do Studio
   // owner tem acesso ilimitado a tudo
-  const allowedStudioRoles: Role[] | null = (area === '/hub' || area === '/admin')
-    ? [ROLES.STUDIO_ADMIN, ROLES.STUDIO_SECRETARIA]
-    : null;
+  // /hub é o Command Center: studio, academy e loja (ver getHubModules).
+  // /admin continua só do Studio. /admin/meu-painel aceita profissional e auxiliar
+  // (a página já trata o auxiliar; sem isso ele também caía em loop).
+  const allowedStudioRoles: Role[] | null =
+    area === '/hub'
+      ? [ROLES.STUDIO_ADMIN, ROLES.STUDIO_SECRETARIA, ROLES.ACADEMY_ADMIN, ROLES.LOJA_ADMIN]
+      : area === '/admin'
+        ? [ROLES.STUDIO_ADMIN, ROLES.STUDIO_SECRETARIA]
+        : area === '/admin/meu-painel'
+          ? [ROLES.STUDIO_PROFISSIONAL, ROLES.STUDIO_AUXILIAR]
+          : null;
   const userIsOwner = isOwner(user);
 
   // Se o usuário é owner, ou se o role está na lista de permissões da área, deixa passar
@@ -266,10 +276,24 @@ export async function proxy(request: NextRequest) {
   }
 
   if (!hasAccess) {
-    const url = request.nextUrl.clone();
-    url.pathname = '/hub';
-    url.search = '';
-    return NextResponse.redirect(url);
+    const home = getRoleHome(role);
+    if (home && home !== finalPathname) {
+      const url = request.nextUrl.clone();
+      url.pathname = home;
+      url.search = '';
+      return NextResponse.redirect(url);
+    }
+    // Papel sem home conhecida (ausente/desconhecido) ou já estamos na home:
+    // encerra a sessão e volta para o login, em vez de redirecionar para /hub
+    // (era isso que gerava o loop infinito para papéis fora do Studio).
+    const loginUrl = new URL('/login', request.url);
+    const res = NextResponse.redirect(loginUrl);
+    request.cookies.getAll().forEach(({ name }) => {
+      if (name.startsWith('sb-')) {
+        res.cookies.set(name, '', { maxAge: 0, path: '/' });
+      }
+    });
+    return res;
   }
 
   return supabaseResponse;

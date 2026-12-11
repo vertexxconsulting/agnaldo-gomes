@@ -8,7 +8,7 @@ import Image from 'next/image';
 import { Eye, EyeOff, LogIn, ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/Button';
 import { supabase } from '@/lib/supabase';
-import { getUserRole, AREA_LABELS, ROLES, type Role } from '@/lib/auth';
+import { getUserRole, resolvePostLoginDest, AREA_LABELS, ROLES, type Role } from '@/lib/auth';
 
 /**
  * Variants inspirados no Clerk SignIn de https://examples.motion.dev/react/clerk-sign-in
@@ -95,13 +95,7 @@ export function SplitLogin({
             ? (allowedRoles.includes(role as Role) || role === ROLES.ADMIN)
             : false);
       if (roleAllowed) {
-        let dest = redirectTo;
-        if (role === ROLES.STUDIO_PROFISSIONAL && (dest === '/admin' || dest === '/hub' || dest === '/')) {
-          dest = '/admin/meu-painel';
-        } else if (role === ROLES.STUDIO_SECRETARIA && (dest === '/hub' || dest === '/')) {
-          dest = '/admin';
-        }
-        router.replace(dest);
+        router.replace(resolvePostLoginDest(role, redirectTo));
       } else if (role) {
         supabase.auth.signOut();
       }
@@ -200,14 +194,8 @@ export function SplitLogin({
       if (role) {
         localStorage.setItem('ag-user-role', role);
       }
-      // Se for secretaria e o destino for o hub, redirecionar direto para o dashboard
-      let finalRedirectTo = redirectTo;
-      if (role === ROLES.STUDIO_SECRETARIA && (finalRedirectTo === '/hub' || finalRedirectTo === '/')) {
-        finalRedirectTo = '/admin';
-      }
-      if (role === ROLES.STUDIO_PROFISSIONAL && (finalRedirectTo === '/admin' || finalRedirectTo === '/hub' || finalRedirectTo === '/')) {
-        finalRedirectTo = '/admin/meu-painel';
-      }
+      // Destino conforme o papel (secretaria/profissional/loja/academy têm home própria)
+      const finalRedirectTo = resolvePostLoginDest(role, redirectTo);
 
       localStorage.setItem('ag-sessao', JSON.stringify({ email: emailToAuth, sistema: finalRedirectTo, em: new Date().toISOString() }));
       router.push(finalRedirectTo);
