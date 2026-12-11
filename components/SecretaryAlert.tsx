@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { obterIAConfig } from '@/lib/ia-config';
+import { supabase } from '@/lib/supabase';
+import { getHubModules } from '@/lib/auth';
 import { BellRing, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
@@ -11,7 +13,18 @@ export function SecretaryAlert() {
 
   useEffect(() => {
     // Apenas roda no client
-    const verificarAlerta = () => {
+    const verificarAlerta = async () => {
+      // Aviso da recepção/Studio: só para quem tem o módulo 'studio'
+      // (mesma fonte do /hub: getHubModules em lib/auth.ts).
+      // loja_admin/academy_admin não veem o banner nem o botão, e nada
+      // renderiza antes de o papel resolver.
+      try {
+        const { data } = await supabase.auth.getUser();
+        if (!getHubModules(data?.user).includes('studio')) return;
+      } catch {
+        return;
+      }
+
       const config = obterIAConfig();
       // Só mostra se a configuração estiver ativa
       if (config.relatorios.ativo && config.relatorios.alertaSecretariaAtivo !== false) {
