@@ -148,3 +148,42 @@ export const HUB_MODULE_INFO: Record<HubModule, { label: string; href: string }>
   academy: { label: 'Academy', href: '/admin-academy' },
   loja: { label: 'Loja', href: '/admin-loja' },
 };
+
+/** Área inicial (home) de cada papel após o login */
+export const ROLE_HOME: Partial<Record<Role, string>> = {
+  ADMIN: '/admin',
+  studio_admin: '/admin',
+  studio_secretaria: '/admin',
+  studio_profissional: '/admin/meu-painel',
+  studio_auxiliar: '/admin/meu-painel',
+  academy_admin: '/admin-academy',
+  loja_admin: '/admin-loja',
+  STUDENT: '/aluno',
+  CUSTOMER: '/loja',
+};
+
+export function getRoleHome(role: Role | null | undefined): string | null {
+  if (!role) return null;
+  return ROLE_HOME[role] ?? null;
+}
+
+/**
+ * Resolve o destino pós-login: se o destino pedido é uma área genérica
+ * (/admin, /hub, /) que o papel não acessa, manda para a home do papel.
+ * Evita o loop login -> área sem acesso -> /hub -> /hub ...
+ */
+export function resolvePostLoginDest(role: Role | null | undefined, dest: string): string {
+  if (role === ROLES.STUDIO_SECRETARIA && (dest === '/hub' || dest === '/')) {
+    return '/admin';
+  }
+  if (role === ROLES.STUDIO_PROFISSIONAL && (dest === '/admin' || dest === '/hub' || dest === '/')) {
+    return '/admin/meu-painel';
+  }
+  if (
+    (role === ROLES.LOJA_ADMIN || role === ROLES.ACADEMY_ADMIN) &&
+    (dest === '/admin' || dest === '/hub' || dest === '/')
+  ) {
+    return getRoleHome(role) ?? dest;
+  }
+  return dest;
+}
