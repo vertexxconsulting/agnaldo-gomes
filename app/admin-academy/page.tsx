@@ -4,6 +4,8 @@ import { useState, useEffect } from 'react';
 import { Users, PlayCircle, Star, Clock, CalendarDays, ShoppingBag, Sparkles, DollarSign, Globe, EyeOff, CheckCircle2, ArrowRight, Loader2 } from 'lucide-react';
 import { Button } from '@/components/Button';
 import { SectionHeader, Panel } from '@/components/ui/Panel';
+import { supabase } from '@/lib/supabase';
+import { getHubModules, type HubModule } from '@/lib/auth';
 import Link from 'next/link';
 
 interface DashboardStats {
@@ -35,6 +37,15 @@ export default function AdminAcademyDashboard() {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [publishingId, setPublishingId] = useState<string | null>(null);
+  // Módulos que o papel pode ver (lib/auth.ts); começa vazio para não
+  // piscar atalhos de outras áreas antes de o papel ser resolvido.
+  const [modulosVisiveis, setModulosVisiveis] = useState<HubModule[]>([]);
+
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }: { data: { user: { user_metadata?: Record<string, unknown> } | null } | null }) => {
+      setModulosVisiveis(getHubModules(data?.user));
+    });
+  }, []);
 
   const carregarDados = async () => {
     try {
@@ -124,13 +135,14 @@ export default function AdminAcademyDashboard() {
     <div className="flex flex-col w-full space-y-7 py-2">
       <SectionHeader eyebrow="Gestão de cursos e alunos" title="Painel Academy" />
 
-      {/* Banner do ecossistema — acesso rápido aos demais módulos */}
+      {/* Banner do ecossistema — acesso rápido aos demais módulos que o
+          papel pode ver (Command Center sempre; demais áreas só com o módulo) */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
         {[
-          { href: '/hub', label: 'Command Center', desc: 'Gerencie tudo em um só lugar', icon: Sparkles, grad: 'from-[#a8862a]/15 to-[#a8862a]/5', ico: 'text-gold' },
-          { href: '/admin', label: 'Studio / Agenda', desc: 'Agendamentos e clientes', icon: CalendarDays, grad: 'from-sky-500/15 to-sky-500/5', ico: 'text-sky-600' },
-          { href: '/admin-loja', label: 'Loja', desc: 'Produtos e pedidos', icon: ShoppingBag, grad: 'from-[#10B981]/15 to-[#10B981]/5', ico: 'text-[#10B981]' },
-        ].map((e) => {
+          { href: '/hub', label: 'Command Center', desc: 'Gerencie tudo em um só lugar', icon: Sparkles, grad: 'from-[#a8862a]/15 to-[#a8862a]/5', ico: 'text-gold', modulo: null as HubModule | null },
+          { href: '/admin', label: 'Studio / Agenda', desc: 'Agendamentos e clientes', icon: CalendarDays, grad: 'from-sky-500/15 to-sky-500/5', ico: 'text-sky-600', modulo: 'studio' as HubModule | null },
+          { href: '/admin-loja', label: 'Loja', desc: 'Produtos e pedidos', icon: ShoppingBag, grad: 'from-[#10B981]/15 to-[#10B981]/5', ico: 'text-[#10B981]', modulo: 'loja' as HubModule | null },
+        ].filter((e) => e.modulo === null || modulosVisiveis.includes(e.modulo)).map((e) => {
           const Icon = e.icon;
           return (
             <Link key={e.href} href={e.href}>
