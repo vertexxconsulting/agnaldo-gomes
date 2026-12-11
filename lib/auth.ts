@@ -136,10 +136,13 @@ export function getHubModules(
 ): HubModule[] {
   const role = getUserRole(user);
   if (role === ROLES.STUDIO_SECRETARIA || role === ROLES.STUDIO_PROFISSIONAL) return ['studio'];
-  if (role === ROLES.ADMIN || role === ROLES.ACADEMY_ADMIN || role === ROLES.LOJA_ADMIN || role === ROLES.STUDIO_ADMIN) {
+  if (role === ROLES.LOJA_ADMIN) return ['loja'];
+  if (role === ROLES.ACADEMY_ADMIN || role === ROLES.ALUNO) return ['academy'];
+  if (role === ROLES.ADMIN || role === ROLES.STUDIO_ADMIN) {
     return ['studio', 'academy', 'loja'];
   }
-  if (role === ROLES.ALUNO) return ['academy'];
+  // Papel ausente/desconhecido: o proxy só deixa chegar ao /hub quem é
+  // owner (isOwner) ou tem papel conhecido, então mantém a visão completa.
   return ['studio', 'academy', 'loja'];
 }
 

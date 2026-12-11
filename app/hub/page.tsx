@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
@@ -27,7 +27,7 @@ import {
 import { getAllProducts } from '@/lib/shop-queries';
 import type { Cliente, Agendamento, Servico, Profissional, ProdutoEstoque } from '@/lib/gestao-types';
 import { supabase } from '@/lib/supabase';
-import { ROLES, type Role } from '@/lib/auth';
+import { ROLES, getHubModules, getUserRole, type HubModule, type Role } from '@/lib/auth';
 
 interface CursoItem {
   id: string;
@@ -49,7 +49,7 @@ const CORES = ['#C5A059', '#059669', '#2563EB', '#7C3AED', '#D97706', '#0891B2',
 // 3 Módulos de topo
 const MODULOS = [
   {
-    id: 'studio',
+    id: 'studio' as HubModule,
     nome: 'Studio de Beleza',
     descricao: 'Gestão completa do salão: agenda, clientes e caixa',
     href: '/admin',
@@ -58,7 +58,7 @@ const MODULOS = [
     cor: 'primary',
   },
   {
-    id: 'academy',
+    id: 'academy' as HubModule,
     nome: 'Academy',
     descricao: 'Cursos online, alunos e certificados',
     href: '/admin-academy',
@@ -67,7 +67,7 @@ const MODULOS = [
     cor: 'purple',
   },
   {
-    id: 'loja',
+    id: 'loja' as HubModule,
     nome: 'Loja de Cosméticos',
     descricao: 'Catálogo de produtos, pedidos e vendas',
     href: '/admin-loja',
@@ -102,6 +102,7 @@ const SIDEBAR_LINKS_HUB: SidebarLink[] = [
 const ATALHOS_CENTRAL = [
   {
     categoria: 'Studio & Operacional',
+    modulo: 'studio' as HubModule,
     icone: Scissors,
     corBadge: 'bg-amber-100 text-amber-900 border-amber-300',
     itens: [
@@ -114,6 +115,7 @@ const ATALHOS_CENTRAL = [
   },
   {
     categoria: 'Financeiro & Suprimentos',
+    modulo: 'studio' as HubModule,
     icone: Wallet,
     corBadge: 'bg-emerald-100 text-emerald-900 border-emerald-300',
     itens: [
@@ -126,6 +128,7 @@ const ATALHOS_CENTRAL = [
   },
   {
     categoria: 'Academy & Educação',
+    modulo: 'academy' as HubModule,
     icone: GraduationCap,
     corBadge: 'bg-purple-100 text-purple-900 border-purple-300',
     itens: [
@@ -136,6 +139,7 @@ const ATALHOS_CENTRAL = [
   },
   {
     categoria: 'Loja & Vendas Físicas',
+    modulo: 'loja' as HubModule,
     icone: ShoppingBag,
     corBadge: 'bg-blue-100 text-blue-900 border-blue-300',
     itens: [
@@ -146,6 +150,7 @@ const ATALHOS_CENTRAL = [
   },
   {
     categoria: 'Cadastros & Configurações',
+    modulo: 'studio' as HubModule,
     icone: Settings,
     corBadge: 'bg-stone-100 text-stone-900 border-stone-300',
     itens: [
@@ -169,6 +174,10 @@ export default function HubCentralPage() {
   const [academyStats, setAcademyStats] = useState({ totalAlunos: 0, totalHorasAssistidas: 0, totalMatriculas: 0 });
   const [role, setRole] = useState<Role | null>(null);
   const [userName, setUserName] = useState<string>('');
+  // Módulos do hub conforme o papel (lib/auth.ts). Começa vazio para não
+  // piscar a visão completa antes de o papel ser resolvido.
+  const [modulosVisiveis, setModulosVisiveis] = useState<HubModule[]>([]);
+  const [authResolved, setAuthResolved] = useState(false);
 
   useEffect(() => {
     supabase.auth.getUser().then(({ data }: { data: { user: any } | null }) => {
@@ -178,52 +187,48 @@ export default function HubCentralPage() {
         return;
       }
       const meta = user.user_metadata;
-      
+
       if (meta) {
-        const name = meta.full_name || meta.name || meta.nome || data?.user?.email?.split('@')[0] || '';
+        const name = meta.full_name || meta.name || meta.nome || meta.display_name || '';
         if (name) {
-          const firstName = name.split(' ')[0];
+          const firstName = String(name).split(' ')[0];
           setUserName(firstName);
         }
       }
 
-      if (meta && typeof meta.role === 'string') {
-        const roleStr = meta.role === 'admin' ? 'ADMIN' : meta.role;
-        const matchedRole = (Object.values(ROLES) as string[]).includes(roleStr) ? (roleStr as Role) : null;
-        if (matchedRole === ROLES.STUDIO_PROFISSIONAL) {
-          router.replace('/admin/meu-painel');
-          return;
-        }
-        setRole(matchedRole);
-      } else {
-        setRole(null);
+      const matchedRole = getUserRole(user);
+      if (matchedRole === ROLES.STUDIO_PROFISSIONAL) {
+        router.replace('/admin/meu-painel');
+        return;
       }
+      setRole(matchedRole);
+      setModulosVisiveis(getHubModules(user));
+      setAuthResolved(true);
     });
   }, [router]);
 
-  const modulosVisiveis = useMemo(() => {
-    if (!role) return ['studio', 'academy', 'loja'];
-    if (role === ROLES.STUDIO_SECRETARIA) return ['studio'];
-    if (role === ROLES.ADMIN || role === ROLES.ACADEMY_ADMIN || role === ROLES.LOJA_ADMIN || role === ROLES.STUDIO_ADMIN) return ['studio', 'academy', 'loja'];
-    if (role === ROLES.ALUNO) return ['academy'];
-    return ['studio', 'academy', 'loja'];
-  }, [role]);
+  const temModulo = (m: HubModule) => modulosVisiveis.includes(m);
 
-  const temModulo = (m: string) => modulosVisiveis.includes(m);
+  const dadosCarregadosRef = useRef(false);
 
   useEffect(() => {
+    // Só busca dados depois de resolver o papel, e apenas dos módulos que
+    // o papel pode ver (loja_admin não busca dados do Studio/Academy etc.).
+    if (!authResolved || dadosCarregadosRef.current) return;
+    dadosCarregadosRef.current = true;
     let isMounted = true;
     (async () => {
       try {
+        const vazio = Promise.resolve([]);
         const [
           clientes, agendamentos, servicos, profissionais, estoque, shopProducts
         ] = await Promise.all([
-          fetchClientes().catch(() => []),
-          fetchAgendamentos().catch(() => []),
-          fetchServicos().catch(() => []),
-          fetchProfissionais().catch(() => []),
-          fetchEstoque().catch(() => []),
-          getAllProducts().catch(() => []),
+          temModulo('studio') ? fetchClientes().catch(() => []) : vazio,
+          temModulo('studio') ? fetchAgendamentos().catch(() => []) : vazio,
+          temModulo('studio') ? fetchServicos().catch(() => []) : vazio,
+          temModulo('studio') ? fetchProfissionais().catch(() => []) : vazio,
+          temModulo('studio') ? fetchEstoque().catch(() => []) : vazio,
+          temModulo('loja') ? getAllProducts().catch(() => []) : vazio,
         ]);
 
         if (!isMounted) return;
@@ -234,6 +239,8 @@ export default function HubCentralPage() {
         setProfissionaisData(profissionais);
         setEstoqueData(estoque);
         setProdutosLoja(shopProducts);
+
+        if (!temModulo('academy')) return;
 
         // 1. Buscar cursos reais da API oficial da Academy ou Supabase direto
         let cursosReais: any[] = [];
@@ -323,7 +330,8 @@ export default function HubCentralPage() {
     })();
 
     return () => { isMounted = false; };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authResolved, modulosVisiveis]);
 
   const hoje = new Date().toISOString().split('T')[0];
   const mesAtual = hoje.slice(0, 7);
@@ -341,7 +349,10 @@ export default function HubCentralPage() {
     const qtdLoja = prodsLojaFisica.reduce((sum: number, p: any) => sum + (Number(p.stock_quantity) || 0), 0);
 
     // 2. Produtos de vitrine/venda do salão cadastrados em estoque com allow_sale
-    const prodsEstoqueSalao = estoqueData.filter((e) => e.allow_sale && e.stock_qty > 0);
+    // (só entra para quem vê o módulo Studio; gestor da loja vê só a loja)
+    const prodsEstoqueSalao = modulosVisiveis.includes('studio')
+      ? estoqueData.filter((e) => e.allow_sale && e.stock_qty > 0)
+      : [];
     const valorEstoqueSalao = prodsEstoqueSalao.reduce((sum: number, e) => 
       sum + ((Number(e.sale_price) || 0) * (Number(e.stock_qty) || 0)), 0
     );
@@ -356,7 +367,7 @@ export default function HubCentralPage() {
       totalUnidades,
       totalItensDistintos,
     };
-  }, [produtosLoja, estoqueData]);
+  }, [produtosLoja, estoqueData, modulosVisiveis]);
 
   // KPIs de Faturamento e Atendimentos do Studio
   const kpis = useMemo(() => {
@@ -442,12 +453,49 @@ export default function HubCentralPage() {
   const formatPrice = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 0 });
 
   const isAdminRole = !role || role === ROLES.ADMIN || role === ROLES.STUDIO_ADMIN;
+  const moduloDoLink = (href: string): HubModule | null => {
+    if (href.startsWith('/admin-academy')) return 'academy';
+    if (href.startsWith('/admin-loja')) return 'loja';
+    if (href === '/admin' || href.startsWith('/admin/')) return 'studio';
+    return null;
+  };
   const sidebarLinks = SIDEBAR_LINKS_HUB.filter((item) => {
-    if ((item as any).adminOnly && !isAdminRole) return false;
-    if (item.href.startsWith('/admin-academy') && !temModulo('academy')) return false;
-    if (item.href.startsWith('/admin-loja') && !temModulo('loja')) return false;
+    const modulo = moduloDoLink(item.href);
+    // Link de área que o papel não vê (ex.: Studio para o gestor da loja)
+    if (modulo && !temModulo(modulo)) return false;
+    if (item.adminOnly && !isAdminRole) {
+      // Gestor da loja/academy enxerga os links adminOnly da própria área;
+      // os demais (financeiro, sistema...) seguem só para admin.
+      const donoDaArea =
+        (modulo === 'loja' && role === ROLES.LOJA_ADMIN) ||
+        (modulo === 'academy' && role === ROLES.ACADEMY_ADMIN);
+      if (!donoDaArea) return false;
+    }
     return true;
   });
+  const atalhosVisiveis = ATALHOS_CENTRAL.filter((grupo) => temModulo(grupo.modulo));
+  const totalAtalhosVisiveis = atalhosVisiveis.reduce((acc, grupo) => acc + grupo.itens.length, 0);
+
+  // Enquanto o papel não resolve, não renderiza nenhuma área (evita piscar
+  // a visão completa para quem só pode ver um módulo).
+  if (!authResolved) {
+    return (
+      <AdminShell
+        sidebar={
+          <AdminSidebar
+            links={[]}
+            backLabel="Voltar ao Site Público"
+            backHref="/"
+            footerItems={<AdminUserButton isCollapsed={false} logoutHref="/login" />}
+          />
+        }
+      >
+        <div className="py-16 text-center text-sm text-foreground/50">
+          Carregando seu centro de comando...
+        </div>
+      </AdminShell>
+    );
+  }
 
   return (
     <AdminShell
@@ -477,12 +525,19 @@ export default function HubCentralPage() {
               </p>
             </div>
             <h1 className="text-2xl md:text-3xl font-serif font-bold tracking-tight text-foreground">
-              Olá, {userName || 'Agnaldo'}. Bem-vindo ao seu <span className="text-gradient">centro de comando</span>
+              {userName ? <>Olá, {userName}. </> : <>Olá! </>}Bem-vindo ao seu <span className="text-gradient">centro de comando</span>
             </h1>
             <p className="text-xs sm:text-sm text-foreground/70 mt-1 max-w-3xl">
-              Gerencie a operação completa do Studio, a gestão de cursos da Academy, o estoque físico da Loja e o financeiro em um único painel integrado.
+              {modulosVisiveis.length === 1 && temModulo('loja')
+                ? 'Gerencie o catálogo, os pedidos e as vendas da Loja em um único painel.'
+                : modulosVisiveis.length === 1 && temModulo('academy')
+                  ? 'Gerencie os cursos, alunos e certificados da Academy em um único painel.'
+                  : modulosVisiveis.length === 1 && temModulo('studio')
+                    ? 'Gerencie a operação do Studio: agenda, clientes e caixa em um único painel.'
+                    : 'Gerencie a operação completa do Studio, a gestão de cursos da Academy, o estoque físico da Loja e o financeiro em um único painel integrado.'}
             </p>
           </div>
+          {temModulo('studio') && (
           <div className="flex items-center gap-2">
             <Link
               href="/admin/agenda"
@@ -492,6 +547,7 @@ export default function HubCentralPage() {
               <span>Abrir Agenda Hoje</span>
             </Link>
           </div>
+          )}
         </motion.div>
 
         {/* ===== MÓDULOS PRINCIPAIS DO ECOSSISTEMA ===== */}
@@ -534,6 +590,7 @@ export default function HubCentralPage() {
         </section>
 
         {/* ===== INDICADORES CONSOLIDADOS (KPIS) ===== */}
+        {(temModulo('studio') || temModulo('loja')) && (
         <section>
           <div className="flex items-center justify-between mb-2.5">
             <p className="text-[10px] uppercase tracking-[0.14em] font-bold text-gold">Indicadores Consolidados</p>
@@ -543,11 +600,16 @@ export default function HubCentralPage() {
             <div className="py-8 text-center text-xs text-foreground/40">Carregando métricas consolidadas...</div>
           ) : (
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-              <StatCard label="Faturamento Hoje" value={formatPrice(kpis.hojeV)} icon={Wallet} tone="primary" />
-              <StatCard label="Faturamento do Mês" value={formatPrice(kpis.mesV)} icon={TrendingUp} tone="primary" />
-              <StatCard label="Agendamentos Hoje" value={`${kpis.agendadosHoje}`} icon={CalendarDays} />
-              <StatCard label="Clientes Cadastrados" value={`${kpis.clientesCount}`} icon={Users} />
+              {temModulo('studio') && (
+                <>
+                  <StatCard label="Faturamento Hoje" value={formatPrice(kpis.hojeV)} icon={Wallet} tone="primary" />
+                  <StatCard label="Faturamento do Mês" value={formatPrice(kpis.mesV)} icon={TrendingUp} tone="primary" />
+                  <StatCard label="Agendamentos Hoje" value={`${kpis.agendadosHoje}`} icon={CalendarDays} />
+                  <StatCard label="Clientes Cadastrados" value={`${kpis.clientesCount}`} icon={Users} />
+                </>
+              )}
               {/* Estimativa de Faturamento da Loja Física (sem ML) */}
+              {temModulo('loja') && (
               <div className="col-span-2 lg:col-span-1 p-3 sm:p-3.5 rounded-xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/10 via-[var(--color-card)] to-transparent shadow-sm flex flex-col justify-between">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">Loja Física • Balcão</span>
@@ -565,14 +627,16 @@ export default function HubCentralPage() {
                 </div>
                 <div className="flex items-center justify-between pt-1 border-t border-emerald-500/15 text-[9px] text-emerald-900/60 font-semibold">
                   <span>Exclui afiliados ML</span>
-                  <Link href="/admin/estoque" className="hover:underline text-emerald-800 font-bold flex items-center gap-0.5">
+                  <Link href={temModulo('studio') ? '/admin/estoque' : '/admin-loja/produtos'} className="hover:underline text-emerald-800 font-bold flex items-center gap-0.5">
                     Estoque <ArrowUpRight size={9} />
                   </Link>
                 </div>
               </div>
+              )}
             </div>
           )}
         </section>
+        )}
 
         {/* ===== CENTRAL DE ATALHOS RÁPIDOS DO SISTEMA (Novo) ===== */}
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--color-card)] p-4 sm:p-5 shadow-sm">
@@ -587,16 +651,16 @@ export default function HubCentralPage() {
                 </h2>
               </div>
               <p className="text-xs text-foreground/60 mt-0.5">
-                Acesse diretamente qualquer módulo, cadastro, relatório ou rotina operacional do Studio.
+                Acesse diretamente qualquer módulo, cadastro, relatório ou rotina operacional da sua área.
               </p>
             </div>
             <span className="text-[11px] font-semibold text-gold bg-gold/10 px-2.5 py-1 rounded-full border border-gold/25">
-              17 Atalhos Diretos
+              {totalAtalhosVisiveis} Atalhos Diretos
             </span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5">
-            {ATALHOS_CENTRAL.map((grupo) => {
+            {atalhosVisiveis.map((grupo) => {
               const IconGrupo = grupo.icone;
               return (
                 <div key={grupo.categoria} className="flex flex-col space-y-2 p-3 rounded-xl bg-foreground/[0.02] border border-[var(--border-subtle)]">
@@ -634,6 +698,7 @@ export default function HubCentralPage() {
         </section>
 
         {/* ===== GRID 1: OPERAÇÃO DO STUDIO (Agenda de Hoje + Equipe do Studio) ===== */}
+        {temModulo('studio') && (
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
           
           {/* 1. AGENDA DE HOJE — Dados Coerentes e Claros (2/3) */}
@@ -816,11 +881,14 @@ export default function HubCentralPage() {
             )}
           </section>
         </div>
+        )}
 
         {/* ===== GRID 2: FINANCEIRO & ACADEMY (Evolução de Faturamento + Gestão da Academy) ===== */}
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-          
+        {(temModulo('studio') || temModulo('academy')) && (
+        <div className={`grid grid-cols-1 gap-4 ${temModulo('studio') ? 'xl:grid-cols-3' : 'xl:grid-cols-1 max-w-xl'}`}>
+
           {/* 1. GRÁFICO DE FATURAMENTO MENSAL DO SALÃO (2/3) */}
+          {temModulo('studio') && (
           <section className="xl:col-span-2 flex flex-col">
             <div className="flex items-center justify-between mb-2.5">
               <div>
@@ -862,6 +930,7 @@ export default function HubCentralPage() {
               </Panel>
             )}
           </section>
+          )}
 
           {/* 2. ACADEMY GESTÃO — Dados 100% Reais do Banco (1/3) */}
           {temModulo('academy') && (
@@ -943,6 +1012,7 @@ export default function HubCentralPage() {
             </section>
           )}
         </div>
+        )}
 
         {/* ===== FOOTER ELEGANTE ===== */}
         <footer className="pt-4 pb-2 border-t border-[var(--border-subtle)] text-center">
