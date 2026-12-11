@@ -4,12 +4,22 @@ import { useState, useEffect } from 'react';
 import { Package, ShoppingBag, DollarSign, ArrowRight, TrendingUp, Settings, Sparkles, Users, CalendarDays } from 'lucide-react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
+import { getHubModules, type HubModule } from '@/lib/auth';
 import { SectionHeader, Panel, StatCard } from '@/components/ui/Panel';
 
 export default function AdminLojaDashboard() {
   const [productCount, setProductCount] = useState(0);
   const [orders, setOrders] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  // Módulos que o papel pode ver (lib/auth.ts); começa vazio para não
+  // piscar atalhos de outras áreas antes de o papel ser resolvido.
+  const [modulosVisiveis, setModulosVisiveis] = useState<HubModule[]>([]);
+
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }: { data: { user: { user_metadata?: Record<string, unknown> } | null } | null }) => {
+      setModulosVisiveis(getHubModules(data?.user));
+    });
+  }, []);
 
   useEffect(() => {
     async function fetchDashboardData() {
@@ -60,12 +70,13 @@ export default function AdminLojaDashboard() {
     }
   };
 
-  // Banner do ecossistema — acesso rápido aos demais módulos
+  // Banner do ecossistema — acesso rápido aos demais módulos que o
+  // papel pode ver (Command Center sempre; demais áreas só com o módulo).
   const ecossistema = [
-    { href: '/hub', label: 'Command Center', desc: 'Gerencie tudo em um só lugar', icon: Sparkles, cor: 'text-amber-500', bg: 'bg-amber-500/10', hover: 'hover:border-amber-500/50 hover:bg-amber-50' },
-    { href: '/admin', label: 'Studio / Agenda', desc: 'Agendamentos e clientes', icon: CalendarDays, cor: 'text-slate-700', bg: 'bg-slate-100', hover: 'hover:border-slate-400 hover:bg-slate-50' },
-    { href: '/admin-academy', label: 'Academy', desc: 'Cursos e alunos', icon: Users, cor: 'text-purple-700 dark:text-purple-300', bg: 'bg-purple-100 dark:bg-purple-500/10', hover: 'hover:border-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/20' },
-  ];
+    { href: '/hub', label: 'Command Center', desc: 'Gerencie tudo em um só lugar', icon: Sparkles, cor: 'text-amber-500', bg: 'bg-amber-500/10', hover: 'hover:border-amber-500/50 hover:bg-amber-50', modulo: null as HubModule | null },
+    { href: '/admin', label: 'Studio / Agenda', desc: 'Agendamentos e clientes', icon: CalendarDays, cor: 'text-slate-700', bg: 'bg-slate-100', hover: 'hover:border-slate-400 hover:bg-slate-50', modulo: 'studio' as HubModule | null },
+    { href: '/admin-academy', label: 'Academy', desc: 'Cursos e alunos', icon: Users, cor: 'text-purple-700 dark:text-purple-300', bg: 'bg-purple-100 dark:bg-purple-500/10', hover: 'hover:border-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/20', modulo: 'academy' as HubModule | null },
+  ].filter((e) => e.modulo === null || modulosVisiveis.includes(e.modulo));
 
   return (
     <div className="flex flex-col w-full space-y-7 py-2">

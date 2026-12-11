@@ -1017,7 +1017,13 @@ export default function HubCentralPage() {
         {/* ===== FOOTER ELEGANTE ===== */}
         <footer className="pt-4 pb-2 border-t border-[var(--border-subtle)] text-center">
           <p className="text-[11px] text-foreground/40 font-medium">
-            Studio, Academy & Loja Agnaldo Gomes • Desenvolvido por{' '}
+            {modulosVisiveis.length === 1 && temModulo('loja')
+              ? 'Loja Agnaldo Gomes'
+              : modulosVisiveis.length === 1 && temModulo('academy')
+                ? 'Academy Agnaldo Gomes'
+                : modulosVisiveis.length === 1 && temModulo('studio')
+                  ? 'Studio Agnaldo Gomes'
+                  : 'Studio, Academy & Loja Agnaldo Gomes'} • Desenvolvido por{' '}
             <a href="https://www.instagram.com/vertexxconsulting" target="_blank" rel="noopener noreferrer" className="font-bold text-gold hover:underline">
               Vertex Consulting
             </a>
