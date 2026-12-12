@@ -5468,31 +5468,54 @@ function AgendaContent() {
                     </label>
 
                     {horariosDisponiveis.length > 0 ? (
-                      <select
-                        value={formData.hora_inicio}
-                        onChange={e => setFormData(f => ({ ...f, hora_inicio: e.target.value }))}
-                        className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-2.5 text-sm text-foreground focus:outline-none focus:border-gold font-mono"
-                        required
-                      >
-                        {horariosDisponiveis.map(slot => {
-                          let labelTexto = '— Livre';
-                          if (slot.ocupado) {
-                            if (slot.permiteEncaixe) {
-                              labelTexto = '— Encaixe liberado (Pausa)';
-                            } else {
-                              labelTexto = '— Ocupado (Encaixe/Sobreposição)';
-                            }
-                          }
-                          return (
-                            <option
-                              key={slot.hora}
-                              value={slot.hora}
-                            >
-                              {slot.hora} {labelTexto}
+                      <>
+                        <select
+                          value={formData.hora_inicio}
+                          onChange={e => setFormData(f => ({ ...f, hora_inicio: e.target.value }))}
+                          className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-2.5 text-sm text-foreground focus:outline-none focus:border-gold font-mono"
+                          required
+                        >
+                          {/* Horário exato fora da grade: opção só de exibição para o select não "pular" de valor */}
+                          {formData.hora_inicio && !horariosDisponiveis.some(slot => slot.hora === formData.hora_inicio) && (
+                            <option value={formData.hora_inicio} disabled>
+                              {formData.hora_inicio} — Horário exato (fora da grade)
                             </option>
-                          );
-                        })}
-                      </select>
+                          )}
+                          {horariosDisponiveis.map(slot => {
+                            let labelTexto = '— Livre';
+                            if (slot.ocupado) {
+                              if (slot.permiteEncaixe) {
+                                labelTexto = '— Encaixe liberado (Pausa)';
+                              } else {
+                                labelTexto = '— Ocupado (Encaixe/Sobreposição)';
+                              }
+                            }
+                            return (
+                              <option
+                                key={slot.hora}
+                                value={slot.hora}
+                              >
+                                {slot.hora} {labelTexto}
+                              </option>
+                            );
+                          })}
+                        </select>
+
+                        {/* Início livre: mesmo estado do select — o horário exibido aqui é o que será salvo */}
+                        <label className="block text-[11px] font-semibold text-foreground/60 mt-2.5 mb-1">
+                          Horário exato de início (fora da grade)
+                        </label>
+                        <input
+                          type="time"
+                          value={formData.hora_inicio}
+                          onChange={e => setFormData(f => ({ ...f, hora_inicio: e.target.value }))}
+                          className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-2.5 text-sm text-foreground focus:outline-none focus:border-gold font-mono [color-scheme:dark]"
+                          required
+                        />
+                        <p className="text-[11px] text-foreground/50 mt-1">
+                          Ajuste aqui para começar fora dos blocos da grade (ex.: 10:10). Escolher na lista acima volta para o horário do bloco.
+                        </p>
+                      </>
                     ) : (
                       <input
                         type="time"
