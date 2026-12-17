@@ -2710,6 +2710,18 @@ function AgendaContent() {
 
                           const temAgendamento = startingAppts.length > 0 || ongoingAppts.length > 0;
 
+                          // Cards do bloco em ordem de horário de início: quem já estava
+                          // em andamento (começou antes) vem antes de quem começa neste
+                          // bloco — sem isso, um 13:45 aparecia acima de um 13:30 em andamento.
+                          const apptsDoSlot = [
+                            ...startingAppts.map(a => ({ a, ongoing: false })),
+                            ...ongoingAppts.map(a => ({ a, ongoing: true })),
+                          ].sort((x, y) =>
+                            timeToMinutes(x.a.hora_inicio) - timeToMinutes(y.a.hora_inicio) ||
+                            timeToMinutes(getAgendamentoHoraFim(x.a, servicos)) - timeToMinutes(getAgendamentoHoraFim(y.a, servicos)) ||
+                            x.a.id.localeCompare(y.a.id)
+                          );
+
                           return (
                             <div key={time} className={`flex border border-[var(--border-subtle)] rounded-lg bg-[var(--background)] shadow-sm ${densidade === 'compacta' ? 'min-h-[40px]' : 'min-h-[48px]'
                               } group relative overflow-hidden transition-colors hover:border-gold/30`}>
@@ -2731,7 +2743,8 @@ function AgendaContent() {
                                   ) : null
                                 ) : (
                                   <>
-                                    {startingAppts.map(a => {
+                                    {apptsDoSlot.map(({ a, ongoing }) => {
+                                      if (!ongoing) {
                                       const cliente = getClienteNome(a.cliente_id, clientes);
                                       let servico = getServicoNome(a.servico_id, servicos);
                                       if (a.sub_servicos && a.sub_servicos.length > 0) {
@@ -2816,9 +2829,8 @@ function AgendaContent() {
                                           </div>
                                         </div>
                                       );
-                                    })}
+                                      }
 
-                                    {ongoingAppts.map(a => {
                                       const cliente = getClienteNome(a.cliente_id, clientes);
                                       let servico = getServicoNome(a.servico_id, servicos);
                                       if (a.sub_servicos && a.sub_servicos.length > 0) {
