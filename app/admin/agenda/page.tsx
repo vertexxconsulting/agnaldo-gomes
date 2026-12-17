@@ -2831,6 +2831,10 @@ function AgendaContent() {
                                       );
                                       }
 
+                                      // Continuação de atendimento longo: faixa fina de uma
+                                      // linha só (o card completo aparece apenas no horário
+                                      // de início). Encaixe que começa neste intervalo entra
+                                      // como card completo logo abaixo da faixa.
                                       const cliente = getClienteNome(a.cliente_id, clientes);
                                       let servico = getServicoNome(a.servico_id, servicos);
                                       if (a.sub_servicos && a.sub_servicos.length > 0) {
@@ -2846,65 +2850,36 @@ function AgendaContent() {
                                         <div
                                           key={`ongoing-${a.id}-${time}`}
                                           onClick={() => setSelectedAppt(a)}
-                                          className={`text-xs border border-dashed rounded-lg ${densidade === 'compacta' ? 'p-1.5' : 'p-2'
-                                            } cursor-pointer transition-all shadow-xs relative overflow-hidden h-full flex flex-col justify-center hover:brightness-[0.97] min-w-0 ${estilo.ongoingClass} ${invasao ? 'border-amber-400/80 dark:border-amber-500/70' : ''
-                                            }`}
-                                          title={`Em andamento: ${cliente} (${a.hora_inicio} às ${horaFimDisplay}) - Status: ${estilo.label} - Clique para ver ou editar`}
+                                          className={`border border-dashed rounded-md px-2 py-1 cursor-pointer transition-all relative overflow-hidden flex items-center gap-1.5 min-w-0 hover:brightness-[0.97] ${estilo.ongoingClass} ${invasao ? 'border-amber-400/80 dark:border-amber-500/70' : ''}`}
+                                          title={`Em andamento: ${cliente} — ${servico} (${a.hora_inicio} às ${horaFimDisplay}) - Status: ${estilo.label} - Clique para ver ou editar`}
                                         >
                                           <div
                                             className="absolute left-0 top-0 bottom-0 w-1.5 opacity-70"
                                             style={{ backgroundColor: isAuxiliarNeste ? '#C5A059' : estilo.barColor }}
                                           />
-                                          <div className="pl-2">
-                                            <div className="flex items-center justify-between gap-1.5">
-                                              <span className={`font-semibold text-xs truncate leading-tight flex items-center gap-1 ${estilo.textCliente}`}>
-                                                <span className="text-xs font-bold shrink-0" style={{ color: estilo.barColor }}>↳</span> <span className="truncate">{cliente}</span>
-                                                {isAuxiliarNeste && (
-                                                  <span className="text-[9px] text-foreground font-bold bg-gold/15 px-1 rounded border border-gold/30 shrink-0">Auxiliar</span>
-                                                )}
-                                              </span>
-                                              <div className="flex items-center gap-1 shrink-0">
-                                                {a.allow_overlap && !isReadOnly && (
-                                                  <button
-                                                    type="button"
-                                                    title="Encaixar cliente neste horário (Pausa/Encaixe)"
-                                                    onClick={(e) => {
-                                                      e.stopPropagation();
-                                                      abrirFormNovo(time, prof.id, true);
-                                                    }}
-                                                    className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 hover:bg-gold hover:text-background text-foreground font-bold text-[10px] flex items-center gap-0.5 transition-all border border-foreground/20 shadow-xs cursor-pointer whitespace-nowrap shrink-0"
-                                                  >
-                                                    <Plus size={11} className="stroke-[2.5]" />
-                                                    <span>Encaixe</span>
-                                                  </button>
-                                                )}
-                                                <span className={`text-[10px] font-mono font-semibold whitespace-nowrap ${estilo.textHora}`}>{a.hora_inicio} às {horaFimDisplay}</span>
-                                              </div>
-                                            </div>
-                                            <div className="flex items-center justify-between gap-1.5 mt-1 flex-wrap">
-                                              <div className={`truncate text-[10px] font-medium ${estilo.servicoClass}`}>{servico}</div>
-                                              <div className="flex items-center gap-1.5 shrink-0">
-                                                <span
-                                                  className={`text-[8px] font-bold uppercase px-1.5 py-0.2 rounded border whitespace-nowrap shrink-0 ${estilo.badgeClass}`}
-                                                >
-                                                  {estilo.label}
-                                                </span>
-                                                {invasao && (
-                                                  <span
-                                                    className="text-[8px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/20 px-1.5 py-0.2 rounded border border-amber-500/40 whitespace-nowrap shrink-0 flex items-center gap-0.5 shadow-xs"
-                                                    title={
-                                                      invasao.tipo === 'invade_proximo'
-                                                        ? `Atenção: Invade o agendamento de ${invasao.proximoClienteNome} às ${invasao.proximaHoraInicio} em ${invasao.minutosInvasao} min (término previsto: ${invasao.horaFimCalculada})`
-                                                        : `Horário compartilhado/sobreposto com ${invasao.proximoClienteNome}`
-                                                    }
-                                                  >
-                                                    <AlertTriangle size={9} className="text-amber-600 dark:text-amber-400 shrink-0" />
-                                                    <span>{invasao.tipo === 'invade_proximo' ? `Invade próx. (${invasao.proximaHoraInicio})` : 'Sobreposição'}</span>
-                                                  </span>
-                                                )}
-                                              </div>
-                                            </div>
-                                          </div>
+                                          <span className="pl-1.5 text-[11px] font-bold shrink-0" style={{ color: estilo.barColor }}>↳</span>
+                                          <span className={`text-[11px] font-semibold truncate leading-tight ${estilo.textCliente}`}>{cliente}</span>
+                                          {isAuxiliarNeste && (
+                                            <span className="text-[9px] text-foreground font-bold bg-gold/15 px-1 rounded border border-gold/30 shrink-0">Auxiliar</span>
+                                          )}
+                                          <span className={`text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 ${estilo.textHora}`}>até {horaFimDisplay}</span>
+                                          {invasao && (
+                                            <AlertTriangle size={11} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                                          )}
+                                          {a.allow_overlap && !isReadOnly && (
+                                            <button
+                                              type="button"
+                                              title="Encaixar cliente neste horário (Pausa/Encaixe)"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                abrirFormNovo(time, prof.id, true);
+                                              }}
+                                              className="ml-auto px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 hover:bg-gold hover:text-background text-foreground font-bold text-[10px] flex items-center gap-0.5 transition-all border border-foreground/20 shadow-xs cursor-pointer whitespace-nowrap shrink-0"
+                                            >
+                                              <Plus size={11} className="stroke-[2.5]" />
+                                              <span>Encaixe</span>
+                                            </button>
+                                          )}
                                         </div>
                                       );
                                     })}
