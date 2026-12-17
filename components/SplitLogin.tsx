@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, type Transition } from 'framer-motion';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -85,6 +85,9 @@ export function SplitLogin({
   // Enquanto verifica se já existe sessão, mostra "Conectando..." em vez do
   // formulário — abrir o appweb já logado não pode piscar a tela de login.
   const [checkingSession, setCheckingSession] = useState(Boolean(requiredRole || allowedRoles));
+  // Se a pessoa já submeteu o formulário (troca de conta no mesmo navegador),
+  // a verificação da sessão anterior não pode redirecionar por cima do login novo.
+  const submittedRef = useRef(false);
 
   // Se já houver sessão: redireciona para a área se o papel for o correto,
   // ou encerra a sessão se for de outra área (evita acesso cruzado).
@@ -101,7 +104,7 @@ export function SplitLogin({
     }, 6000);
     supabase.auth.getUser()
       .then(({ data }: { data: { user: any } }) => {
-        if (cancelled) return;
+        if (cancelled || submittedRef.current) return;
         const role = getUserRole(data.user);
         const roleAllowed = requiredRole
           ? (role === requiredRole || role === ROLES.ADMIN)
@@ -150,6 +153,7 @@ export function SplitLogin({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    submittedRef.current = true;
     const newErrors = validateForm();
     setErrors(newErrors);
     if (Object.keys(newErrors).length > 0) return;

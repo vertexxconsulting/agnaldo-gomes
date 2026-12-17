@@ -4,7 +4,7 @@ import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Eye, EyeOff, KeyRound } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { getRoleHome, getUserRole } from '@/lib/auth';
+import { getRoleHome, getUserRole, mustChangePassword } from '@/lib/auth';
 import { Button } from '@/components/Button';
 import Image from 'next/image';
 
@@ -30,9 +30,20 @@ function TrocarSenhaContent() {
         router.replace('/login');
         return;
       }
+      // Sem senha padrão ativa (ex.: resíduo ao trocar de conta no mesmo
+      // navegador), não mostra o formulário: segue para a área da pessoa.
+      if (!mustChangePassword(data.user)) {
+        const next = searchParams.get('next');
+        router.replace(
+          next && next.startsWith('/') && !next.startsWith('//')
+            ? next
+            : getRoleHome(getUserRole(data.user)) || '/admin'
+        );
+        return;
+      }
       setChecking(false);
     }).catch(() => router.replace('/login'));
-  }, [router]);
+  }, [router, searchParams]);
 
   const destino = async () => {
     const next = searchParams.get('next');
