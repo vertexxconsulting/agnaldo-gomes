@@ -82,24 +82,50 @@ export function SplitLogin({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  // Enquanto verifica se já existe sessão, mostra "Conectando..." em vez do
+  // formulário — abrir o appweb já logado não pode piscar a tela de login.
+  const [checkingSession, setCheckingSession] = useState(Boolean(requiredRole || allowedRoles));
 
   // Se já houver sessão: redireciona para a área se o papel for o correto,
   // ou encerra a sessão se for de outra área (evita acesso cruzado).
   useEffect(() => {
-    if (!requiredRole && !allowedRoles) return;
-    supabase.auth.getUser().then(({ data }: { data: { user: any } }) => {
-      const role = getUserRole(data.user);
-      const roleAllowed = requiredRole
-        ? (role === requiredRole || role === ROLES.ADMIN)
-        : (allowedRoles
-            ? (allowedRoles.includes(role as Role) || role === ROLES.ADMIN)
-            : false);
-      if (roleAllowed) {
-        router.replace(resolvePostLoginDest(role, redirectTo));
-      } else if (role) {
-        supabase.auth.signOut();
-      }
-    });
+    if (!requiredRole && !allowedRoles) {
+      setCheckingSession(false);
+      return;
+    }
+    let cancelled = false;
+    // Rede lenta não pode prender o usuário no "Conectando...": libera o
+    // formulário após 6s (se a sessão existir, o redirect ainda acontece).
+    const timer = setTimeout(() => {
+      if (!cancelled) setCheckingSession(false);
+    }, 6000);
+    supabase.auth.getUser()
+      .then(({ data }: { data: { user: any } }) => {
+        if (cancelled) return;
+        const role = getUserRole(data.user);
+        const roleAllowed = requiredRole
+          ? (role === requiredRole || role === ROLES.ADMIN)
+          : (allowedRoles
+              ? (allowedRoles.includes(role as Role) || role === ROLES.ADMIN)
+              : false);
+        if (roleAllowed) {
+          // Mantém o "Conectando..." até a área abrir (sem flash do login).
+          router.replace(resolvePostLoginDest(role, redirectTo));
+        } else {
+          if (role) supabase.auth.signOut();
+          clearTimeout(timer);
+          setCheckingSession(false);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        clearTimeout(timer);
+        setCheckingSession(false);
+      });
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [requiredRole, allowedRoles, redirectTo, router]);
 
   const senhaMensagens = {
@@ -201,6 +227,16 @@ export function SplitLogin({
       router.push(finalRedirectTo);
     }
   };
+
+  if (checkingSession) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#0a0a0a]">
+        <div className="w-8 h-8 border-2 border-[#b8860b] border-t-transparent rounded-full animate-spin" />
+        <p className="text-sm font-semibold text-white/80">Conectando...</p>
+        <p className="text-xs text-white/40">Verificando sua sessão</p>
+      </div>
+    );
+  }
 
   const darkSide = sideBg === 'dark';
 

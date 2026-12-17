@@ -8,7 +8,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const targetUrl = searchParams.get('url') || searchParams.get('start_url') || '/';
 
-    const manifestData = buildManifestForUrl(targetUrl);
+    const manifestData = buildManifestForUrl(targetUrl, req.headers.get('host'));
 
     return new NextResponse(JSON.stringify(manifestData, null, 2), {
       status: 200,
