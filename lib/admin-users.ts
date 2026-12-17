@@ -278,14 +278,16 @@ export async function updateUserRole(
   return { success: true };
 }
 
-export async function createAdminUser(userData: { 
-  email: string; 
-  full_name: string; 
-  password: string; 
-  role: Role; 
+export async function createAdminUser(userData: {
+  email: string;
+  full_name: string;
+  password: string;
+  role: Role;
   permissions?: any;
   avatar_url?: string;
   professional_id?: string;
+  /** Senha inicial é padrão/provisória: exigir troca no primeiro acesso. */
+  mustChangePassword?: boolean;
 }) {
   const supabaseAdmin = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -307,8 +309,13 @@ export async function createAdminUser(userData: {
   if (existingProfile && existingProfile.id) {
     if (userData.password) {
       try {
+        const { data: existingAuth } = await supabaseAdmin.auth.admin.getUserById(existingProfile.id);
         await supabaseAdmin.auth.admin.updateUserById(existingProfile.id, {
           password: userData.password,
+          app_metadata: {
+            ...(existingAuth?.user?.app_metadata || {}),
+            must_change_password: userData.mustChangePassword === true,
+          },
         });
       } catch (passErr) {
         console.warn('Aviso ao atualizar senha de usuário existente:', passErr);
@@ -330,6 +337,10 @@ export async function createAdminUser(userData: {
     if (userData.password) {
       await supabaseAdmin.auth.admin.updateUserById(existingAuthUser.id, {
         password: userData.password,
+        app_metadata: {
+          ...(existingAuthUser.app_metadata || {}),
+          must_change_password: userData.mustChangePassword === true,
+        },
       });
     }
     await updateUserRole(existingAuthUser.id, userData.role, perms, {
@@ -353,7 +364,10 @@ export async function createAdminUser(userData: {
     email: userData.email,
     password: userData.password,
     email_confirm: true, // Confirma o e-mail automaticamente para acesso imediato
-    user_metadata: authMeta
+    user_metadata: authMeta,
+    // app_metadata só o servidor altera: a pessoa não consegue desligar a
+    // troca obrigatória sem realmente definir uma senha nova.
+    app_metadata: { must_change_password: userData.mustChangePassword === true },
   });
 
   if (authError) throw new Error(`Erro ao criar conta no Auth: ${authError.message}`);

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
-import { getArea, getUserRole, getRoleHome, isOwner, AREA_ROLES, LOGIN_BY_AREA, ROLES, Role } from '@/lib/auth';
+import { getArea, getUserRole, getRoleHome, isOwner, mustChangePassword, AREA_ROLES, LOGIN_BY_AREA, ROLES, Role } from '@/lib/auth';
 import { maintenanceMode } from '@/lib/maintenance';
 
 /**
@@ -33,6 +33,7 @@ const PUBLIC_ROUTES = [
   '/signup',
   '/esqueci-senha',
   '/atualizar-senha',
+  '/trocar-senha',
   '/contato',
   '/sobre',
   '/studio',
@@ -100,7 +101,7 @@ export async function proxy(request: NextRequest) {
   const ADMIN_SKIP_REWRITES = [
     '/login', '/logout', '/hub', '/loja', '/agendamento', '/academy', '/aluno',
     '/studio', '/sobre', '/contato', '/perfil', '/proposta',
-    '/esqueci-senha', '/atualizar-senha', '/signup', '/reset-password',
+    '/esqueci-senha', '/atualizar-senha', '/trocar-senha', '/signup', '/reset-password',
     '/politica-de-privacidade', '/termos-de-uso', '/maintenance',
   ];
   const skipAdminRewrite = ADMIN_SKIP_REWRITES.some(r => pathname === r || pathname.startsWith(r + '/'));
@@ -120,7 +121,7 @@ export async function proxy(request: NextRequest) {
       return NextResponse.redirect(`${scheme}://admin.${baseDomain}${subPath}`);
     }
     const AGENDA_SKIP_REWRITES = [
-      '/agendamento', '/hub', '/login', '/logout', '/esqueci-senha', '/atualizar-senha', '/reset-password',
+      '/agendamento', '/hub', '/login', '/logout', '/esqueci-senha', '/atualizar-senha', '/trocar-senha', '/reset-password',
     ];
     const skipAgendaRewrite = AGENDA_SKIP_REWRITES.some(
       (r) => pathname === r || pathname.startsWith(r + '/')
@@ -138,7 +139,7 @@ export async function proxy(request: NextRequest) {
     }
     const LOJA_SKIP_REWRITES = [
       '/loja', '/admin-loja', '/hub', '/login', '/logout', '/academy', '/aluno', '/agendamento',
-      '/perfil', '/esqueci-senha', '/atualizar-senha', '/reset-password', '/maintenance',
+      '/perfil', '/esqueci-senha', '/atualizar-senha', '/trocar-senha', '/reset-password', '/maintenance',
     ];
     const skipLojaRewrite = LOJA_SKIP_REWRITES.some(
       (r) => pathname === r || pathname.startsWith(r + '/')
@@ -168,6 +169,7 @@ export async function proxy(request: NextRequest) {
       '/perfil',
       '/esqueci-senha',
       '/atualizar-senha',
+      '/trocar-senha',
       '/reset-password',
       '/maintenance',
     ];
@@ -248,6 +250,14 @@ export async function proxy(request: NextRequest) {
 
   const requiredRole = AREA_ROLES[area];
   const role = getUserRole(user);
+
+  // Senha padrão ainda ativa: nenhuma área abre antes de a pessoa definir
+  // a própria senha (vale também para sessão já aberta / link direto).
+  if (mustChangePassword(user)) {
+    const trocarUrl = new URL('/trocar-senha', request.url);
+    trocarUrl.searchParams.set('next', getRoleHome(role) || finalPathname);
+    return NextResponse.redirect(trocarUrl);
+  }
 
   // /hub e /admin aceitam tanto o admin quanto a secretária do Studio
   // owner tem acesso ilimitado a tudo
