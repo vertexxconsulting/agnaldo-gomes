@@ -56,8 +56,13 @@ const defaultIcons: ManifestIcon[] = [
  * - /loja abra na Loja
  * - /agendamento abra no Agendamento
  * - / (home) abra na Home (não força agendamento!)
+ * - Instalar a partir de uma tela de login abre na ÁREA (destino do ?next=
+ *   ou a home da área), nunca no próprio login — senão o appweb instalado
+ *   cai na tela de login toda vez que abre, mesmo já conectado.
+ * - A raiz/login de um subdomínio (admin.*, academy.*, loja.*, agenda.*)
+ *   abre na área daquele subdomínio.
  */
-export function buildManifestForUrl(rawUrl?: string | null): ManifestData {
+export function buildManifestForUrl(rawUrl?: string | null, host?: string | null): ManifestData {
   let path = '/';
   if (rawUrl) {
     try {
@@ -74,13 +79,58 @@ export function buildManifestForUrl(rawUrl?: string | null): ManifestData {
 
   const cleanPath = path.split('?')[0].toLowerCase();
 
+  // Destino real de abertura: telas de login e raiz de subdomínio apontam
+  // para a área, não para si mesmas.
+  const query = path.includes('?') ? path.slice(path.indexOf('?') + 1) : '';
+  const nextParam = new URLSearchParams(query).get('next') || '';
+  const nextValido =
+    nextParam.startsWith('/') &&
+    !nextParam.startsWith('//') &&
+    ['/admin', '/hub', '/admin-', '/aluno', '/academy', '/loja', '/agendamento'].some(
+      (prefixo) => nextParam === prefixo || nextParam.startsWith(prefixo)
+    )
+      ? nextParam
+      : '';
+
+  const hostLower = (host || '').toLowerCase();
+  const LOGIN_HOME: Record<string, string> = {
+    '/admin/login': '/admin',
+    '/admin-academy/login': '/admin-academy',
+    '/admin-loja/login': '/admin-loja',
+    '/admin-secretaria/login': '/admin',
+    '/academy/login': '/aluno',
+  };
+
+  let effectivePath = path;
+  if (cleanPath.endsWith('/login') || cleanPath === '/login') {
+    effectivePath =
+      nextValido ||
+      LOGIN_HOME[cleanPath] ||
+      (hostLower.startsWith('admin.') || hostLower.startsWith('admin-')
+        ? '/admin'
+        : hostLower.startsWith('academy.')
+          ? '/aluno'
+          : path);
+  } else if (cleanPath === '/') {
+    effectivePath = hostLower.startsWith('admin.')
+      ? '/admin'
+      : hostLower.startsWith('academy.')
+        ? '/academy'
+        : hostLower.startsWith('loja.')
+          ? '/loja'
+          : hostLower.startsWith('agenda.')
+            ? '/agendamento'
+            : path;
+  }
+  const effectiveClean = effectivePath.split('?')[0].toLowerCase();
+
   // 1. Área de Gestão / Admin do Studio
-  if (cleanPath.startsWith('/admin') || cleanPath === '/hub' || cleanPath.startsWith('/admin-')) {
+  if (effectiveClean.startsWith('/admin') || effectiveClean === '/hub' || effectiveClean.startsWith('/admin-')) {
     return {
       name: 'AG Studio — Admin',
       short_name: 'AG Admin',
       description: 'Painel administrativo e gestão — Studio Agnaldo Gomes',
-      start_url: path,
+      start_url: effectivePath,
       id: '/admin',
       scope: '/',
       display: 'standalone',
@@ -125,12 +175,12 @@ export function buildManifestForUrl(rawUrl?: string | null): ManifestData {
   }
 
   // 2. Área Academy / Aluno
-  if (cleanPath.startsWith('/academy') || cleanPath.startsWith('/aluno')) {
+  if (effectiveClean.startsWith('/academy') || effectiveClean.startsWith('/aluno')) {
     return {
       name: 'AG Academy',
       short_name: 'AG Academy',
       description: 'Academy de cursos e treinamentos — Agnaldo Gomes',
-      start_url: path,
+      start_url: effectivePath,
       id: '/academy',
       scope: '/',
       display: 'standalone',
@@ -161,12 +211,12 @@ export function buildManifestForUrl(rawUrl?: string | null): ManifestData {
   }
 
   // 3. Área de Agendamento Online
-  if (cleanPath.startsWith('/agendamento')) {
+  if (effectiveClean.startsWith('/agendamento')) {
     return {
       name: 'Agnaldo Gomes Studio — Agendamento',
       short_name: 'AG Agendamento',
       description: 'Agende seu horário online no Studio de Beleza Agnaldo Gomes',
-      start_url: path,
+      start_url: effectivePath,
       id: '/agendamento',
       scope: '/',
       display: 'standalone',
@@ -197,12 +247,12 @@ export function buildManifestForUrl(rawUrl?: string | null): ManifestData {
   }
 
   // 4. Loja / E-commerce
-  if (cleanPath.startsWith('/loja') || cleanPath.startsWith('/carrinho')) {
+  if (effectiveClean.startsWith('/loja') || effectiveClean.startsWith('/carrinho')) {
     return {
       name: 'Loja — Agnaldo Gomes Studio',
       short_name: 'AG Loja',
       description: 'Compre produtos profissionais — Studio Agnaldo Gomes',
-      start_url: path,
+      start_url: effectivePath,
       id: '/loja',
       scope: '/',
       display: 'standalone',
@@ -230,8 +280,8 @@ export function buildManifestForUrl(rawUrl?: string | null): ManifestData {
     name: 'Agnaldo Gomes Studio',
     short_name: 'AG Studio',
     description: 'Studio de Beleza Agnaldo Gomes — Cabeleireiro, Educador e Artista',
-    start_url: path,
-    id: path === '/' ? '/' : path,
+    start_url: effectivePath,
+    id: effectivePath === '/' ? '/' : effectivePath,
     scope: '/',
     display: 'standalone',
     display_override: ['window-controls-overlay', 'standalone', 'minimal-ui'],

@@ -22,6 +22,7 @@ import { toast } from 'sonner';
 import { obterHorariosSalao, DEFAULT_HORARIOS_SALAO } from '@/lib/ia-config';
 import { supabase } from '@/lib/supabase';
 import { ROLES, getUserRole, isOwner } from '@/lib/auth';
+import { GRADE_AGENDA_MINUTOS } from '@/lib/agenda-grade';
 
 /**
  * Cores por segmento de fluxo da Agenda (definidas por processo):
@@ -989,7 +990,7 @@ function AgendaContent() {
       };
     }
 
-    // Gerar slots de 30 em 30 minutos
+    // Gerar slots na grade única de 15 em 15 minutos (todos os profissionais)
     const [hIni, mIni] = profInicio.split(':').map(Number);
     const [hFim, mFim] = profFim.split(':').map(Number);
     const totalMinutosIni = hIni * 60 + mIni;
@@ -1003,8 +1004,7 @@ function AgendaContent() {
       (!editingApptId || a.id !== editingApptId)
     );
 
-    const isAgnaldo = (profSel?.nome || '').toLowerCase().includes('agnaldo') || profSel?.id === 'agnaldo';
-    const interval = isAgnaldo ? 20 : 30;
+    const interval = GRADE_AGENDA_MINUTOS;
 
     const slots: Array<{ hora: string; ocupado: boolean; permiteEncaixe?: boolean }> = [];
     for (let m = totalMinutosIni; m < totalMinutosFim; m += interval) {
@@ -2563,8 +2563,7 @@ function AgendaContent() {
             ) : (
               <div className="flex min-h-[600px] w-max min-w-full">
                 {profissionaisVisiveisNaAgenda.map(prof => {
-                  const isAgnaldo = (prof.nome || '').toLowerCase().includes('agnaldo') || prof.id === 'agnaldo';
-                  const interval = isAgnaldo ? 20 : 30;
+                  const interval = GRADE_AGENDA_MINUTOS;
 
                   const [ano, mes, dia] = dataSelecionada.split('-').map(Number);
                   const dataObj = new Date(ano, mes - 1, dia);
@@ -2692,7 +2691,7 @@ function AgendaContent() {
                         {profAtende && slots.map(time => {
                           const slotMin = timeToMinutes(time);
 
-                          // Agendamentos que INICIAM dentro deste slot (ex: 13:00 ou 13:12 dentro de 13:00-13:30)
+                          // Agendamentos que INICIAM dentro deste slot (ex: 13:00 ou 13:12 dentro de 13:00-13:15)
                           const startingAppts = agendamentosFiltrados.filter(a => {
                             const isEnvolvido = a.profissional_id === prof.id || (Array.isArray(a.auxiliares_ids) && a.auxiliares_ids.includes(prof.id));
                             if (!isEnvolvido || a.status === 'cancelado') return false;
@@ -2712,7 +2711,7 @@ function AgendaContent() {
                           const temAgendamento = startingAppts.length > 0 || ongoingAppts.length > 0;
 
                           return (
-                            <div key={time} className={`flex border border-[var(--border-subtle)] rounded-lg bg-[var(--background)] shadow-sm ${densidade === 'compacta' ? 'min-h-[64px]' : 'min-h-[74px]'
+                            <div key={time} className={`flex border border-[var(--border-subtle)] rounded-lg bg-[var(--background)] shadow-sm ${densidade === 'compacta' ? 'min-h-[40px]' : 'min-h-[48px]'
                               } group relative overflow-hidden transition-colors hover:border-gold/30`}>
                               {/* Left Time label */}
                               <div className={`${densidade === 'compacta' ? 'w-11 text-[11px]' : 'w-13 text-[12px]'
@@ -5507,6 +5506,7 @@ function AgendaContent() {
                         </label>
                         <input
                           type="time"
+                          step={60}
                           value={formData.hora_inicio}
                           onChange={e => setFormData(f => ({ ...f, hora_inicio: e.target.value }))}
                           className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-2.5 text-sm text-foreground focus:outline-none focus:border-gold font-mono [color-scheme:dark]"
@@ -5519,6 +5519,7 @@ function AgendaContent() {
                     ) : (
                       <input
                         type="time"
+                        step={60}
                         value={formData.hora_inicio}
                         onChange={e => setFormData(f => ({ ...f, hora_inicio: e.target.value }))}
                         className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-2.5 text-sm text-foreground focus:outline-none focus:border-gold [color-scheme:dark]"

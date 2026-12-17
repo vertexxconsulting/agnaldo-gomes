@@ -11,14 +11,17 @@ export const dynamic = 'force-dynamic';
  */
 export default async function manifest(): Promise<MetadataRoute.Manifest> {
   let targetPath = '/';
+  let targetHost: string | null = null;
   try {
     const headersList = await headers();
+    targetHost = headersList.get('host');
     const referer = headersList.get('referer');
     if (referer) {
       const url = new URL(referer);
       targetPath = url.pathname + (url.search || '');
+      targetHost = url.host || targetHost;
     }
   } catch {}
 
-  return buildManifestForUrl(targetPath) as MetadataRoute.Manifest;
+  return buildManifestForUrl(targetPath, targetHost) as MetadataRoute.Manifest;
 }

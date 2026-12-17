@@ -27,6 +27,7 @@ import { getServicos, getProfissionais, getProfissionalServico } from '@/lib/moc
 import type { Servico, Profissional, ProfissionalServico } from '@/lib/gestao-types';
 import { obterHorariosSalao, DEFAULT_HORARIOS_SALAO } from '@/lib/ia-config';
 import { normalizarTelefoneDestino } from '@/lib/whatsapp';
+import { GRADE_AGENDA_MINUTOS } from '@/lib/agenda-grade';
 
 const DIAS_CHAVE = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
 
@@ -463,8 +464,7 @@ export default function AgendamentoPage() {
     const totalIni = hIni * 60 + mIni;
     const totalFim = hFim * 60 + mFim;
 
-    const isAgnaldo = profissionalSelecionado.nome.toLowerCase().includes('agnaldo') || profissionalSelecionado.id === 'agnaldo';
-    const interval = isAgnaldo ? 20 : 30;
+    const interval = GRADE_AGENDA_MINUTOS;
 
     const slots: string[] = [];
     for (let m = totalIni; m < totalFim; m += interval) {
