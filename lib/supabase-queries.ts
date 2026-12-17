@@ -8,6 +8,7 @@
  * precisem conhecer o schema físico.
  */
 import { supabase } from './supabase';
+import { ordenarProfissionais } from './profissionais-ordem';
 import type {
   Cliente, Profissional, Servico, ProfissionalServico,
   Agendamento, BloqueioAgenda, StatusAgendamento, CanalAgendamento,
@@ -316,7 +317,7 @@ export async function fetchProfissionais(): Promise<Profissional[]> {
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data)) {
-        return data.map(mapProfissional);
+        return ordenarProfissionais(data.map(mapProfissional));
       }
     }
   } catch (err) {
@@ -332,7 +333,7 @@ export async function fetchProfissionais(): Promise<Profissional[]> {
     logSupabaseError('[supabase] fetchProfissionais error:', error);
     return [];
   }
-  return (data ?? []).map(mapProfissional);
+  return ordenarProfissionais((data ?? []).map(mapProfissional));
 }
 
 export async function fetchProfissionalPorId(id: string): Promise<Profissional | null> {
