@@ -28,7 +28,11 @@ export default function ForgotPasswordPage() {
 
       if (error) {
         setStatus('error');
-        setErrorMessage(error.message);
+        setErrorMessage(
+          /rate|too many|security purposes/i.test(error.message)
+            ? 'Muitos pedidos em pouco tempo. Aguarde alguns minutos e tente de novo.'
+            : 'Não foi possível enviar o link agora. Confira o e-mail e tente de novo.'
+        );
       } else {
         setStatus('success');
       }
@@ -59,8 +63,8 @@ export default function ForgotPasswordPage() {
             <p className="text-white/80 mb-6 text-sm leading-relaxed">
               Enviamos um link de recuperação para <strong className="text-foreground">{email}</strong>. Por favor, verifique sua caixa de entrada e a pasta de spam.
             </p>
-            <Link href="/" className="inline-flex items-center justify-center w-full px-4 py-3 bg-white/10 hover:bg-white/20 text-foreground rounded-xl text-sm font-medium transition-colors">
-              Voltar ao início
+            <Link href="/login" className="inline-flex items-center justify-center w-full px-4 py-3 bg-white/10 hover:bg-white/20 text-foreground rounded-xl text-sm font-medium transition-colors">
+              Voltar ao login
             </Link>
           </div>
         ) : (

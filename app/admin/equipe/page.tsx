@@ -37,6 +37,7 @@ export default function TeamManagementPage() {
     permissions: { ...DEFAULT_PERMISSIONS }
   });
   const [creating, setCreating] = useState(false);
+  const [exigirTrocaSenha, setExigirTrocaSenha] = useState(true);
 
   // Modal de edição de permissões
   const [editingProfile, setEditingProfile] = useState<any>(null);
@@ -237,6 +238,7 @@ export default function TeamManagementPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...newUser,
+          must_change_password: exigirTrocaSenha,
           role: roleToSave,
           permissions: perms,
           avatar_url: newUser.avatar_url,
@@ -465,6 +467,18 @@ export default function TeamManagementPage() {
                   <Shield size={13} /> Administrativo
                 </button>
               </div>
+              <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-foreground/5 border border-[var(--border-subtle)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={exigirTrocaSenha}
+                  onChange={e => setExigirTrocaSenha(e.target.checked)}
+                  className="mt-0.5 accent-[#b8860b]"
+                />
+                <span className="text-xs leading-relaxed">
+                  <strong className="text-foreground">Exigir troca da senha no primeiro acesso</strong>
+                  <span className="block text-foreground/60">A senha inicial funciona como senha padrão: ao entrar, a pessoa define a própria senha antes de abrir o painel.</span>
+                </span>
+              </label>
               {/* FLUXO 1: Profissional do Salão */}
               {tipoAcesso === 'profissional' && (
                 <div className="space-y-4">

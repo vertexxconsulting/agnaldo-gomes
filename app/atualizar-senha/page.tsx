@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff, CheckCircle } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { getUserRole, ROLES } from '@/lib/auth';
 import { Button } from '@/components/Button';
 import Image from 'next/image';
 
@@ -16,15 +17,59 @@ export default function UpdatePasswordPage() {
   const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle');
   const [errorMessage, setErrorMessage] = useState('');
 
-  // Verifica se o usuário tem uma sessão válida (o Supabase client automaticamente
-  // processa o token da URL '#access_token=...&type=recovery')
+  // A sessão de recuperação chega pelo link do e-mail (hash ou ?code=) e é
+  // processada de forma assíncrona pelo client: esperar o evento/sessão em
+  // vez de acusar "link inválido" na primeira leitura.
+  const [sessionReady, setSessionReady] = useState(false);
+  const [loginDest, setLoginDest] = useState('/login');
+
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }: { data: { session: any } }) => {
-      if (!session) {
-        setStatus('error');
-        setErrorMessage('Sessão de recuperação inválida ou expirada. Solicite um novo link.');
-      }
+    let cancelled = false;
+    const aplicarSessao = (user: any) => {
+      if (cancelled || !user) return;
+      const role = getUserRole(user);
+      setLoginDest(
+        role === ROLES.ALUNO ? '/academy/login'
+        : role === ROLES.LOJA_ADMIN ? '/admin-loja/login'
+        : role === ROLES.ACADEMY_ADMIN ? '/admin-academy/login'
+        : '/login'
+      );
+      setSessionReady(true);
+      setStatus((prev) => (prev === 'error' ? 'idle' : prev));
+      setErrorMessage('');
+    };
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event: string, session: any) => {
+      if (session?.user) aplicarSessao(session.user);
     });
+
+    (async () => {
+      const code = new URLSearchParams(window.location.search).get('code');
+      if (code) {
+        const { data } = await supabase.auth.exchangeCodeForSession(code).catch(() => ({ data: null }));
+        if ((data as any)?.user) aplicarSessao((data as any).user);
+      }
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.user) aplicarSessao(session.user);
+    })();
+
+    const timer = setTimeout(() => {
+      if (!cancelled) {
+        setSessionReady((ready) => {
+          if (!ready) {
+            setStatus('error');
+            setErrorMessage('Sessão de recuperação inválida ou expirada. Solicite um novo link em "Esqueci minha senha".');
+          }
+          return ready;
+        });
+      }
+    }, 10000);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      listener?.subscription?.unsubscribe();
+    };
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -34,9 +79,9 @@ export default function UpdatePasswordPage() {
       setErrorMessage('As senhas não coincidem.');
       return;
     }
-    if (password.length < 6) {
+    if (password.length < 8) {
       setStatus('error');
-      setErrorMessage('A senha deve ter pelo menos 6 caracteres.');
+      setErrorMessage('A senha deve ter pelo menos 8 caracteres.');
       return;
     }
 
@@ -45,14 +90,20 @@ export default function UpdatePasswordPage() {
     setErrorMessage('');
 
     try {
-      const { error } = await supabase.auth.updateUser({ password });
-
-      if (error) {
+      // Salva pelo servidor: troca a senha e desliga a troca obrigatória
+      // da senha padrão, se houver. Recusa manter a senha atual/padrão.
+      const res = await fetch('/api/auth/definir-senha', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newPassword: password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
         setStatus('error');
-        setErrorMessage(error.message);
+        setErrorMessage(data.error || 'Não foi possível atualizar a senha. Tente de novo.');
       } else {
         setStatus('success');
-        // Desloga o usuário para ele fazer login com a nova senha
+        // Desloga para entrar com a nova senha no login da própria área
         await supabase.auth.signOut();
       }
     } catch (err) {
@@ -85,7 +136,7 @@ export default function UpdatePasswordPage() {
             <p className="text-foreground mb-6 text-sm">
               Sua senha foi atualizada com sucesso! Você já pode fazer login.
             </p>
-            <Button onClick={() => router.push('/academy/login')} variant="primary" className="w-full">
+            <Button onClick={() => router.push(loginDest)} variant="primary" className="w-full">
               Fazer Login
             </Button>
           </div>
@@ -137,8 +188,8 @@ export default function UpdatePasswordPage() {
                 </div>
               )}
 
-              <Button type="submit" variant="primary" size="lg" className="w-full mt-4" disabled={isSubmitting}>
-                {isSubmitting ? 'Atualizando...' : 'Atualizar Senha'}
+              <Button type="submit" variant="primary" size="lg" className="w-full mt-4" disabled={isSubmitting || !sessionReady}>
+                {isSubmitting ? 'Atualizando...' : sessionReady ? 'Atualizar Senha' : 'Verificando link...'}
               </Button>
             </form>
           </>

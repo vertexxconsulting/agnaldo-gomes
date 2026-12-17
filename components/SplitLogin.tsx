@@ -8,7 +8,7 @@ import Image from 'next/image';
 import { Eye, EyeOff, LogIn, ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/Button';
 import { supabase } from '@/lib/supabase';
-import { getUserRole, resolvePostLoginDest, AREA_LABELS, ROLES, type Role } from '@/lib/auth';
+import { getUserRole, resolvePostLoginDest, mustChangePassword, AREA_LABELS, ROLES, type Role } from '@/lib/auth';
 
 /**
  * Variants inspirados no Clerk SignIn de https://examples.motion.dev/react/clerk-sign-in
@@ -110,7 +110,9 @@ export function SplitLogin({
               : false);
         if (roleAllowed) {
           // Mantém o "Conectando..." até a área abrir (sem flash do login).
-          router.replace(resolvePostLoginDest(role, redirectTo));
+          // Com senha padrão ativa, o destino é definir a própria senha.
+          const dest = resolvePostLoginDest(role, redirectTo);
+          router.replace(mustChangePassword(data.user) ? `/trocar-senha?next=${encodeURIComponent(dest)}` : dest);
         } else {
           if (role) supabase.auth.signOut();
           clearTimeout(timer);
@@ -224,7 +226,8 @@ export function SplitLogin({
       const finalRedirectTo = resolvePostLoginDest(role, redirectTo);
 
       localStorage.setItem('ag-sessao', JSON.stringify({ email: emailToAuth, sistema: finalRedirectTo, em: new Date().toISOString() }));
-      router.push(finalRedirectTo);
+      // Senha padrão: primeiro acesso define a própria senha, depois entra.
+      router.push(mustChangePassword(data.user) ? `/trocar-senha?next=${encodeURIComponent(finalRedirectTo)}` : finalRedirectTo);
     }
   };
 

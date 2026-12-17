@@ -30,8 +30,8 @@ export async function POST(req: Request) {
     
     // Se vier email/password, é criação de usuário
     if (body.email && body.password) {
-      const { email, full_name, password, role, permissions, avatar_url, professional_id } = body;
-      const result = await createAdminUser({ email, full_name, password, role, permissions, avatar_url, professional_id });
+      const { email, full_name, password, role, permissions, avatar_url, professional_id, must_change_password } = body;
+      const result = await createAdminUser({ email, full_name, password, role, permissions, avatar_url, professional_id, mustChangePassword: must_change_password === true });
       return NextResponse.json({ success: true, user: result.user });
     }
 

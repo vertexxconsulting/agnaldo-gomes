@@ -116,6 +116,13 @@ export function getUserRole(
   return (Object.values(ROLES) as string[]).includes(metaRole as any) ? (metaRole as Role) : null;
 }
 
+/** Senha padrão ainda ativa: a conta precisa definir a própria senha antes de usar o sistema. */
+export function mustChangePassword(
+  user: { app_metadata?: Record<string, unknown> } | null | undefined
+): boolean {
+  return user?.app_metadata?.must_change_password === true;
+}
+
 /** Se o usuário é o dono do salão (vê todos os módulos no hub) */
 export function isOwner(
   user: { user_metadata?: Record<string, unknown> } | null | undefined
