@@ -31,52 +31,6 @@ import { GRADE_AGENDA_MINUTOS } from '@/lib/agenda-grade';
 
 const DIAS_CHAVE = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
 
-function parseEndereco(raw?: string | null) {
-  if (!raw) return { cep: '', rua: '', numero: '', complemento: '', bairro: '', cidade: '' };
-
-  let clean = raw.trim();
-  let cep = '';
-
-  const cepMatch = clean.match(/(?:CEP:?\s*)?(\d{5}-?\d{3})/i);
-  if (cepMatch) {
-    cep = cepMatch[1];
-    clean = clean.replace(cepMatch[0], '').replace(/,\s*,/g, ',').replace(/,\s*$/, '').trim();
-  }
-
-  const parts = clean.split(',').map(p => p.trim());
-
-  let rua = '';
-  let numero = '';
-  let complemento = '';
-  let bairro = '';
-  let cidade = '';
-
-  if (parts.length >= 4) {
-    rua = parts[0] || '';
-    const numPart = parts[1] || '';
-    if (numPart.includes(' - ')) {
-      const [n, c] = numPart.split(' - ');
-      numero = n.trim();
-      complemento = c.trim();
-    } else {
-      numero = numPart;
-    }
-    bairro = parts[2] || '';
-    cidade = parts.slice(3).join(', ') || '';
-  } else if (parts.length === 3) {
-    rua = parts[0] || '';
-    numero = parts[1] || '';
-    cidade = parts[2] || '';
-  } else if (parts.length === 2) {
-    rua = parts[0] || '';
-    numero = parts[1] || '';
-  } else {
-    rua = clean;
-  }
-
-  return { cep, rua, numero, complemento, bairro, cidade };
-}
-
 function comporEndereco(partes: {
   rua?: string;
   numero?: string;
@@ -142,7 +96,6 @@ export default function AgendamentoPage() {
   const [formData, setFormData] = useState({
     profissionalId: '',
     servicoId: servicoParam || '',
-    clienteId: '',
     data: '',
     hora: '',
     nome: '',
@@ -281,31 +234,24 @@ export default function AgendamentoPage() {
         body: JSON.stringify({ telefone: formData.telefone })
       });
 
+      if (res.status === 429) {
+        setErrorWhatsApp('Muitas tentativas seguidas. Aguarde um minuto e tente de novo.');
+        return;
+      }
+
       if (res.ok) {
         const data = await res.json();
-        if (data.found && data.cliente) {
-          const parsed = parseEndereco(data.cliente.endereco || '');
-          setFormData(prev => ({
-            ...prev,
-            clienteId: data.cliente.id,
-            nome: data.cliente.nome,
-            email: data.cliente.email || '',
-            cpf: data.cliente.cpf || '',
-            endereco: data.cliente.endereco || '',
-            cep: parsed.cep || prev.cep,
-            rua: parsed.rua,
-            numero: parsed.numero,
-            bairro: parsed.bairro,
-            cidade: parsed.cidade,
-            complemento: parsed.complemento,
-          }));
-          setClienteReconhecido(data.cliente.nome);
+        if (data.found) {
+          // A API devolve só { found, primeiroNomeMascarado } (sem PII):
+          // saúda pelo nome mascarado e o cliente confirma/digita os
+          // próprios dados — nada de CPF/e-mail/endereço pré-preenchidos.
+          setClienteReconhecido(data.primeiroNomeMascarado || '');
           setTelefoneVerificado(true);
-          // Avança imediatamente para o passo do profissional
-          nextStep();
           return;
         }
       }
+      // Erro não-429 ou não encontrado: segue para o formulário abaixo
+      // (o vínculo com o cadastro é feito no servidor pelo telefone).
     } catch (err) {
       console.warn('Erro ao consultar cadastro por telefone:', err);
     } finally {
@@ -515,6 +461,12 @@ export default function AgendamentoPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+
+      if (res.status === 429) {
+        alert('Muitas tentativas de agendamento seguidas. Aguarde um pouco e tente de novo, ou chame o salão no WhatsApp.');
+        setLoading(false);
+        return;
+      }
 
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
@@ -734,12 +686,12 @@ export default function AgendamentoPage() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {clienteReconhecido ? (
+                  {clienteReconhecido !== null ? (
                     <div className="md:col-span-2 p-3.5 bg-emerald-100/90 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700/60 rounded-xl flex items-center gap-3 text-xs text-emerald-950 dark:text-emerald-100 shadow-xs">
                       <UserCheck size={20} className="text-emerald-700 dark:text-black italic shrink-0" />
                       <div>
                         <p className="font-bold text-emerald-950 dark:text-emerald-100 text-sm">Cadastro localizado!</p>
-                        <p className="text-emerald-900/80 dark:text-black italic/80">Bem-vindo(a) de volta, <strong>{clienteReconhecido}</strong>. Seus dados foram carregados.</p>
+                        <p className="text-emerald-900/80 dark:text-black italic/80">{clienteReconhecido ? <>Bem-vindo(a) de volta, <strong>{clienteReconhecido}</strong>! </> : 'Que bom te ver de novo! '}Por segurança, confirme seus dados abaixo para continuar.</p>
                       </div>
                     </div>
                   ) : (

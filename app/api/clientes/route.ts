@@ -89,7 +89,7 @@ export async function POST(req: Request) {
       endereco,
       nascimento,
       observacoes,
-    });
+    }, { permitirAtualizacao: true }); // rota autenticada do admin: pode atualizar cadastro
 
     return NextResponse.json({ success: true, cliente: clienteSalvo });
   } catch (err) {

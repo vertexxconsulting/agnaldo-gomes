@@ -99,29 +99,42 @@ export default function PerfilClientePage() {
 
     setLoadingAction(true);
     try {
+      // A rota exige sessão de dono OU token assinado do link de
+      // cancelamento (UUID sozinho não cancela mais). Esta página ainda é
+      // demo/mock (login por telefone no localStorage, sem sessão
+      // Supabase): se o agendamento guardado tiver cancelToken (quando a
+      // confirmação de agendamento passar a devolvê-lo), ele vai junto;
+      // sem sessão/token a API recusa e a orientação é a recepção.
       const res = await fetch('/api/agendamento/cancelar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: agendamentoParaCancelar.id,
+          token: agendamentoParaCancelar.cancelToken || undefined,
           motivo: motivoCancelamento,
           reagendamentoRecusado: true
         }),
       });
 
-      if (!res.ok) throw new Error('Erro ao cancelar');
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(resData.error || 'Não foi possível cancelar online. Fale com a recepção do Studio pelo WhatsApp.');
+        return;
+      }
 
-      const { whatsappUrl } = await res.json();
-      
       // Atualizar localmente também para o modo demo
-      const novaLista = agendamentos.map(a => 
+      const novaLista = agendamentos.map(a =>
         a.id === agendamentoParaCancelar.id ? { ...a, status: 'cancelado' } : a
       );
       setAgendamentos(novaLista);
       localStorage.setItem('agendamentos_app', JSON.stringify(novaLista));
 
-      alert('Agendamento cancelado no sistema. Avisando o Studio via WhatsApp...');
-      window.location.href = whatsappUrl;
+      if (resData.whatsappUrl) {
+        alert('Agendamento cancelado no sistema. Avisando o Studio via WhatsApp...');
+        window.location.href = resData.whatsappUrl;
+      } else {
+        alert('Agendamento cancelado no sistema.');
+      }
     } catch (err) {
       console.error(err);
       alert('Erro ao processar cancelamento.');
