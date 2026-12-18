@@ -11,6 +11,7 @@ import { Button } from '@/components/Button';
 import { CheckoutModal } from '@/components/CheckoutModal';
 import { fetchClientes, fetchAgendamentos, fetchServicos, fetchProfissionais, atualizarStatusAgendamento } from '@/lib/supabase-queries';
 import type { Cliente, Agendamento, Servico, Profissional } from '@/lib/gestao-types';
+import { hojeBRT } from '@/lib/data-brt';
 
 export default function ReceptionDashboard() {
   const [agendamentos, setAgendamentos] = useState<Agendamento[]>([]);
@@ -23,8 +24,8 @@ export default function ReceptionDashboard() {
   const carregarDados = async () => {
     setLoading(true);
     const [ags, cls, srvs, profs] = await Promise.all([
-      fetchAgendamentos({ data: new Date().toISOString().split('T')[0] }),
-      fetchClientes(),
+      fetchAgendamentos({ data: hojeBRT() }),
+      fetchClientes({ basico: true }),
       fetchServicos(),
       fetchProfissionais(),
     ]);
@@ -39,7 +40,7 @@ export default function ReceptionDashboard() {
     carregarDados();
   }, []);
 
-  const hoje = new Date().toISOString().split('T')[0];
+  const hoje = hojeBRT();
 
   const getClienteNome = (id: string) => clientes.find(c => c.id === id)?.nome || 'Desconhecido';
   const getServico = (id: string) => servicos.find(s => s.id === id);

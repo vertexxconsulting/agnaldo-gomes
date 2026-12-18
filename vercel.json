@@ -1,5 +1,6 @@
 {
   "crons": [
-    { "path": "/api/cron/relatorio-ia", "schedule": "0 23 * * *" }
+    { "path": "/api/cron/relatorio-ia", "schedule": "0 23 * * *" },
+    { "path": "/api/cron/expirar-pedidos", "schedule": "0 * * * *" }
   ]
 }

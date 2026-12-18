@@ -2,28 +2,17 @@ import { NextResponse } from 'next/server';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
 import { autorizacaoCron, type OrigemAutorizacaoCron } from '@/lib/cron-auth';
 import { enviarTexto } from '@/lib/evolution';
+import {
+  partesBRT, hojeBRT, periodoSemanaBRT, periodoMesBRT,
+  formatarDataBR, formatarMoedaBRL, nomeMesBR,
+} from '@/lib/data-brt';
 
 export const dynamic = 'force-dynamic';
 
-// Retorna os dias de início de semana (Domingo=0) do período
+// Períodos sempre no relógio BRT (o servidor roda em UTC: sem isso, às
+// 20h BRT o "hoje"/mês do relatório já era o dia/mês seguinte em UTC).
 function periodoSemanaAtual(): { inicio: string; fim: string } {
-  const agora = new Date();
-  const diaSemana = agora.getDay(); // 0 = Dom
-  const inicioSemana = new Date(agora);
-  inicioSemana.setDate(agora.getDate() - diaSemana);
-  const fimSemana = new Date(agora);
-  fimSemana.setDate(agora.getDate() + (6 - diaSemana));
-  return {
-    inicio: inicioSemana.toISOString().split('T')[0],
-    fim: fimSemana.toISOString().split('T')[0],
-  };
-}
-
-function periodoMesAtual(): { inicio: string; fim: string } {
-  const agora = new Date();
-  const inicio = new Date(agora.getFullYear(), agora.getMonth(), 1).toISOString().split('T')[0];
-  const fim = new Date(agora.getFullYear(), agora.getMonth() + 1, 0).toISOString().split('T')[0];
-  return { inicio, fim };
+  return periodoSemanaBRT(new Date(), 0); // semana de domingo a sábado
 }
 
 async function carregarConfigRelatorio(supabase: any) {
@@ -47,7 +36,7 @@ async function carregarConfigRelatorio(supabase: any) {
 }
 
 async function processarEnvioRelatorio(supabase: any, opts: { forcado?: boolean }) {
-  const agora = new Date();
+  const agora = partesBRT();
   const config = await carregarConfigRelatorio(supabase);
 
   // ── Verificação de Frequência (skip se não for o dia certo) ──
@@ -56,8 +45,8 @@ async function processarEnvioRelatorio(supabase: any, opts: { forcado?: boolean 
       return { sucesso: false, pulado: true, motivo: 'Envio automático desativado nas configurações.' };
     }
 
-    const diaSemanaHoje = agora.getDay(); // 0 = Dom, 1 = Seg, ...
-    const diaDoMes = agora.getDate();
+    const diaSemanaHoje = agora.diaSemana; // 0 = Dom, 1 = Seg, ...
+    const diaDoMes = agora.dia;
 
     if (config.frequencia === 'semanal') {
       const diaEscolhido = Number(config.diaSemana ?? 0);
@@ -90,20 +79,23 @@ async function processarEnvioRelatorio(supabase: any, opts: { forcado?: boolean 
     const { inicio, fim } = periodoSemanaAtual();
     periodoInicio = inicio;
     periodoFim = fim;
-    periodoLabel = `Semana de ${inicio.split('-').reverse().join('/')} a ${fim.split('-').reverse().join('/')}`;
+    periodoLabel = `Semana de ${formatarDataBR(inicio)} a ${formatarDataBR(fim)}`;
   } else if (config.frequencia === 'mensal') {
-    const { inicio, fim } = periodoMesAtual();
-    periodoInicio = inicio;
-    periodoFim = fim;
-    const mesNome = agora.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
-    periodoLabel = `Mês de ${mesNome}`;
+    // No dia 1 o relatório mensal é do MÊS FECHADO (anterior), não do mês
+    // que acabou de começar. Disparo manual fora do dia 1 mostra o mês
+    // atual até hoje, rotulado como parcial.
+    const fechado = agora.dia === 1;
+    const per = periodoMesBRT(fechado ? -1 : 0);
+    periodoInicio = per.inicio;
+    periodoFim = fechado ? per.fim : hojeBRT();
+    const nomeMes = nomeMesBR(per.ano, per.mes);
+    periodoLabel = `Mês de ${nomeMes} de ${per.ano}${fechado ? ' (fechado)' : ' (parcial, até hoje)'}`;
   } else {
     // Diário
-    const hoje = agora.toISOString().split('T')[0];
+    const hoje = hojeBRT();
     periodoInicio = hoje;
     periodoFim = hoje;
-    const [a, m, d] = hoje.split('-');
-    periodoLabel = `Dia ${d}/${m}/${a}`;
+    periodoLabel = `Dia ${formatarDataBR(hoje)}`;
   }
 
   // ── Buscar Agendamentos do Período ──
@@ -125,11 +117,28 @@ async function processarEnvioRelatorio(supabase: any, opts: { forcado?: boolean 
     throw new Error(errAgendamentos.message);
   }
 
-  const lista = agendamentos || [];
-  const concluidos = lista.filter(
-    (a: any) => a.status === 'CONFIRMED' || a.status === 'COMPLETED' || a.status === 'IN_PROGRESS'
+  // Sem linhas duplicadas (mesmo id conta uma vez).
+  const idsVistos = new Set<string>();
+  const lista = (agendamentos || []).filter((a: any) => {
+    if (!a?.id) return true;
+    if (idsVistos.has(a.id)) return false;
+    idsVistos.add(a.id);
+    return true;
+  });
+  // REALIZADO é só COMPLETED. Confirmado/em atendimento/pendente é
+  // PREVISTO — antes entrava como "faturamento" mesmo sendo futuro.
+  const concluidos = lista.filter((a: any) => a.status === 'COMPLETED');
+  const previstos = lista.filter(
+    (a: any) => a.status === 'PENDING' || a.status === 'CONFIRMED' || a.status === 'IN_PROGRESS'
   );
   const cancelados = lista.filter((a: any) => a.status === 'CANCELLED' || a.status === 'NO_SHOW');
+  const faturamentoPrevisto = previstos.reduce(
+    (acc: number, a: any) => acc + Number(a.service?.price || 0), 0,
+  );
+  const baseTaxa = concluidos.length + cancelados.length;
+  const taxaConclusao = baseTaxa > 0
+    ? Math.min(100, Math.round((concluidos.length / baseTaxa) * 100))
+    : 0;
 
   // ── Métricas ──
   let faturamento = 0;
@@ -166,30 +175,37 @@ async function processarEnvioRelatorio(supabase: any, opts: { forcado?: boolean 
 
 Olá Mestre Agnaldo Gomes! Segue o balanço automático consolidado:
 
-💰 *Faturamento:* R$ ${faturamento.toFixed(2)}
-👥 *Atendimentos:* ${concluidos.length} cliente(s)
-📈 *Ticket Médio:* R$ ${ticketMedio.toFixed(2)}
+💰 *Faturamento realizado:* ${formatarMoedaBRL(faturamento)}
+🗓️ *Previsto a realizar:* ${formatarMoedaBRL(faturamentoPrevisto)} (${previstos.length} agendamento(s))
+👥 *Atendimentos concluídos:* ${concluidos.length} cliente(s)
+📈 *Ticket Médio:* ${formatarMoedaBRL(ticketMedio)}
+✅ *Taxa de conclusão:* ${taxaConclusao}%
 ⚠️ *Cancelamentos:* ${cancelados.length}
 
 ✂️ *Serviços em Destaque:*
 ${servicosDestaque.slice(0, 3).map(s => `• ${s.nome} (${s.quantidade}x)`).join('\n') || '• Nenhum serviço no período'}
 
 👑 *Profissionais:*
-${profissionaisDestaque.map(p => `• ${p.nome}: R$ ${p.faturamento.toFixed(2)}`).join('\n') || '• Sem faturamento no período'}
+${profissionaisDestaque.map(p => `• ${p.nome}: ${formatarMoedaBRL(p.faturamento)}`).join('\n') || '• Sem faturamento no período'}
 
 💡 *Disparo automático via WhatsApp — Frequência: ${etiquetaFrequencia}.*`;
 
   // ── Disparar via WhatsApp (Evolution API) para o destino configurado ──
   const resEnvio = await enviarTexto(telDestino, resumoTexto);
 
+  // Falha de envio é FALHA: sucesso só quando o WhatsApp aceitou de fato.
   return {
     sucesso: resEnvio.ok,
     pulado: false,
+    ...(resEnvio.ok ? {} : { erro: `Falha ao enviar o relatório no WhatsApp: ${resEnvio.error || 'erro desconhecido'}` }),
     frequencia: config.frequencia,
     periodo: periodoLabel,
     destino: telDestino,
     faturamento,
+    faturamentoPrevisto,
     atendimentos: concluidos.length,
+    atendimentosPrevistos: previstos.length,
+    taxaConclusao,
     envio: resEnvio,
     resumoTexto,
   };
@@ -208,6 +224,7 @@ function respostaPorOrigem(resultado: any, origem: OrigemAutorizacaoCron) {
     sucesso: Boolean(resultado?.sucesso),
     pulado: Boolean(resultado?.pulado),
     ...(resultado?.motivo ? { motivo: resultado.motivo } : {}),
+    ...(resultado?.erro ? { erro: resultado.erro } : {}),
   });
 }
 

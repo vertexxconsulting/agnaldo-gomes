@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { getSupabaseServerClient, getSupabaseServiceClient } from '@/lib/supabase/server';
 import { ENVIO_DEFAULT, cotarFrete } from '@/lib/envios';
 import { createOrUpdateAsaasCustomer, createAsaasPayment, AsaasPayment } from '@/lib/asaas';
-import { syncInventoryToProductsBeforeCheckout } from '@/lib/salon-stock-sync';
+import { expirarPedidosPendentes, syncInventoryToProductsBeforeCheckout } from '@/lib/salon-stock-sync';
 
 /**
  * Checkout da LOJA.
@@ -225,7 +225,18 @@ export async function POST(request: Request) {
 
     const supabase = await getClient();
 
+    // Abandono expirado devolve a reserva antes de validar estoque
+    // (fase 5; oportunista e limitado — o cron /api/cron/expirar-pedidos
+    // faz a varredura completa). Falha aqui não bloqueia a venda: o
+    // sync abaixo já desconta reservas ainda pendentes.
+    try {
+      await expirarPedidosPendentes({ maxPedidos: 20 });
+    } catch (err: any) {
+      console.warn('[checkout] expiração de pedidos pendentes falhou:', err?.message);
+    }
+
     // Saldo do salão em tempo real antes de validar estoque
+    // (disponível = saldo do salão − reservas pendentes)
     await syncInventoryToProductsBeforeCheckout(lines.map((l) => l.product_id));
 
     // ── Produtos do banco: preço, ativo, tipo e estoque são do servidor ──

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
 import { getMPConfigServer as getMPConfig } from '@/lib/pagamentos-studio-server';
-import { deductSalonInventoryForPaidOrder } from '@/lib/salon-stock-sync';
+import { deductSalonInventoryForPaidOrder, devolverEstoquePedido } from '@/lib/salon-stock-sync';
 
 /**
  * Webhook do Mercado Pago para a LOJA.
@@ -233,8 +233,10 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ received: true, warning: 'Valor divergente; pedido não marcado como pago' });
       }
 
-      if (order.status === 'PAID') {
-        // Já aplicado (retry/concorrência): sucesso final, no-op.
+      if (order.status === 'PAID' || order.status === 'SHIPPED' || order.status === 'DELIVERED') {
+        // Já aplicado (retry/concorrência): garante a baixa do salão
+        // (idempotente) p/ cobrir crash entre PAID e baixa, e encerra.
+        await deductSalonInventoryForPaidOrder(order.id);
         await markProcessed(paymentStatus, order.id);
         return NextResponse.json({ received: true, duplicate: true });
       }
@@ -266,27 +268,57 @@ export async function POST(request: NextRequest) {
         await markProcessed(paymentStatus, order.id);
         return NextResponse.json({ received: true, ignored: true });
       }
-      const { error: updateError } = await supabase
+      const { data: cancelled, error: updateError } = await supabase
         .from('orders')
         .update({ status: 'CANCELLED', payment_id: paymentId })
         .eq('id', order.id)
-        .eq('status', 'PENDING_PAYMENT');
+        .eq('status', 'PENDING_PAYMENT')
+        .select('id');
       if (updateError) throw updateError;
-      console.log(`[mp-webhook] Pedido ${order.id} CANCELLED (payment ${paymentStatus}).`);
+      if ((cancelled && cancelled.length > 0) || order.status === 'CANCELLED') {
+        // Devolve a reserva (idempotente); erro sobe p/ MP reenviar.
+        await devolverEstoquePedido(order.id, `pagamento MP ${paymentStatus}`);
+      }
+      console.log(`[mp-webhook] Pedido ${order.id} CANCELLED (payment ${paymentStatus}), estoque devolvido.`);
       await markProcessed(paymentStatus, order.id);
       return NextResponse.json({ received: true });
     }
 
     if (REFUND.has(paymentStatus)) {
-      // Estorno/chargeback: cancela mesmo se PAID. OBS.: restauração de
-      // estoque não é feita aqui (gap pré-existente, revisar à parte).
-      const { error: updateError } = await supabase
+      // Estorno/chargeback: cancela mesmo se PAID e devolve o estoque
+      // (fase 5). SHIPPED/DELIVERED não devolve automático (produto
+      // com o cliente) e estorno parcial idem — ficam p/ ação manual,
+      // sem queimar a idempotência como sucesso de devolução.
+      const refundedAmount = Number(mpPayment?.transaction_amount_refunded ?? NaN);
+      if (
+        Number.isFinite(refundedAmount) &&
+        refundedAmount > 0 &&
+        refundedAmount < Number(order.total) - 0.01
+      ) {
+        console.warn(
+          `[mp-webhook] Estorno parcial no pedido ${order.id}: R$ ${refundedAmount} de R$ ${order.total}; estoque não devolvido automaticamente.`
+        );
+        await markPending(paymentStatus, order.id, 'PARTIAL_REFUND_MANUAL');
+        return NextResponse.json({ received: true, warning: 'Estorno parcial: ação manual' });
+      }
+      if (order.status === 'SHIPPED' || order.status === 'DELIVERED') {
+        console.warn(
+          `[mp-webhook] Estorno de pedido ${order.status} ${order.id}; estoque não devolvido automaticamente.`
+        );
+        await markPending(paymentStatus, order.id, 'REFUND_SHIPPED_MANUAL');
+        return NextResponse.json({ received: true, warning: 'Pedido já enviado: ação manual' });
+      }
+      const { data: cancelled, error: updateError } = await supabase
         .from('orders')
         .update({ status: 'CANCELLED', payment_id: paymentId })
         .eq('id', order.id)
-        .neq('status', 'CANCELLED');
+        .neq('status', 'CANCELLED')
+        .select('id');
       if (updateError) throw updateError;
-      console.log(`[mp-webhook] Pedido ${order.id} CANCELLED (payment ${paymentStatus}).`);
+      if ((cancelled && cancelled.length > 0) || order.status === 'CANCELLED') {
+        await devolverEstoquePedido(order.id, `estorno MP ${paymentStatus}`);
+      }
+      console.log(`[mp-webhook] Pedido ${order.id} CANCELLED (payment ${paymentStatus}), estoque devolvido.`);
       await markProcessed(paymentStatus, order.id);
       return NextResponse.json({ received: true });
     }

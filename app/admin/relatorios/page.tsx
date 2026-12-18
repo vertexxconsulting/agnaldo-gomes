@@ -15,16 +15,17 @@ import {
 import { gerarRelatorioFiltrado, ReportData, TipoPeriodoRelatorio, FiltroRelatorio } from '@/lib/reports';
 import { exportarRelatorioPDF, exportarRelatorioSVG } from '@/lib/export-reports';
 import { STATUS_LABELS, STATUS_COLORS } from '@/lib/mock-data';
+import { partesBRT, hojeBRT, formatarMoedaBRL } from '@/lib/data-brt';
 
 const COLORS = ['#C5A059', '#059669', '#2563EB', '#7C3AED', '#D97706', '#0891B2', '#E11D48', '#4F46E5', '#16A34A', '#64748B'];
 
 export default function RelatoriosPage() {
-  const hoje = new Date();
-  const anoAtual = hoje.getFullYear();
-  const mesAtual = hoje.getMonth() + 1;
+  const hoje = partesBRT();
+  const anoAtual = hoje.ano;
+  const mesAtual = hoje.mes;
 
   const [filtroTipo, setFiltroTipo] = useState<TipoPeriodoRelatorio>('mes_atual');
-  const [dataEscolhida, setDataEscolhida] = useState<string>(hoje.toISOString().split('T')[0]);
+  const [dataEscolhida, setDataEscolhida] = useState<string>(hojeBRT());
   const [mesEscolhido, setMesEscolhido] = useState<number>(mesAtual);
   const [anoEscolhido, setAnoEscolhido] = useState<number>(anoAtual);
   
@@ -231,8 +232,10 @@ export default function RelatoriosPage() {
                 </span>
               </div>
               <div className="mt-3">
-                <span className="text-2xl xl:text-3xl font-black text-gold">R$ {data.faturamentoBruto.toFixed(2)}</span>
-                <p className="text-[11px] text-stone-600 font-medium mt-0.5">Total faturado no período</p>
+                <span className="text-2xl xl:text-3xl font-black text-gold">{formatarMoedaBRL(data.faturamentoBruto)}</span>
+                <p className="text-[11px] text-stone-600 font-medium mt-0.5">
+                  Realizado (concluídos) · Previsto a realizar: {formatarMoedaBRL(data.faturamentoPrevisto)} ({data.atendimentosPrevistos} atend.)
+                </p>
               </div>
             </CardGlass>
 
@@ -244,7 +247,7 @@ export default function RelatoriosPage() {
                 </span>
               </div>
               <div className="mt-3">
-                <span className="text-2xl xl:text-3xl font-black text-orange-800">R$ {data.totalInsumosRecompra.toFixed(2)}</span>
+                <span className="text-2xl xl:text-3xl font-black text-orange-800">{formatarMoedaBRL(data.totalInsumosRecompra)}</span>
                 <p className="text-[11px] text-orange-950 font-semibold mt-0.5">
                   Fundo recompra ({data.atendimentosComInsumos} atend.)
                 </p>
@@ -259,7 +262,7 @@ export default function RelatoriosPage() {
                 </span>
               </div>
               <div className="mt-3">
-                <span className="text-2xl xl:text-3xl font-black text-emerald-800">R$ {data.faturamentoLiquidoSemInsumos.toFixed(2)}</span>
+                <span className="text-2xl xl:text-3xl font-black text-emerald-800">{formatarMoedaBRL(data.faturamentoLiquidoSemInsumos)}</span>
                 <p className="text-[11px] text-stone-600 font-medium mt-0.5">Livre após separar recompra</p>
               </div>
             </CardGlass>
@@ -273,7 +276,7 @@ export default function RelatoriosPage() {
               </div>
               <div className="mt-3">
                 <span className="text-2xl xl:text-3xl font-black text-foreground">{data.totalAtendimentos}</span>
-                <p className="text-[11px] text-stone-600 font-medium mt-0.5">Ticket Médio: R$ {data.ticketMedio.toFixed(2)}</p>
+                <p className="text-[11px] text-stone-600 font-medium mt-0.5">Ticket Médio: {formatarMoedaBRL(data.ticketMedio)}</p>
               </div>
             </CardGlass>
 
@@ -286,7 +289,7 @@ export default function RelatoriosPage() {
               </div>
               <div className="mt-3">
                 <span className="text-2xl xl:text-3xl font-black text-red-600">{data.totalCancelamentos}</span>
-                <p className="text-[11px] text-stone-600 font-medium mt-0.5">Cancelados ou No-show</p>
+                <p className="text-[11px] text-stone-600 font-medium mt-0.5">Cancelados ou No-show · Taxa de conclusão: {data.taxaConclusao}%</p>
               </div>
             </CardGlass>
           </div>
@@ -314,15 +317,15 @@ export default function RelatoriosPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
                 <div className="px-4 py-2.5 rounded-xl bg-stone-100 border border-stone-300 text-right">
                   <span className="text-[10px] uppercase font-bold text-stone-600 block">Faturamento Bruto</span>
-                  <span className="text-lg font-black font-mono text-stone-900">R$ {data.faturamentoBruto.toFixed(2)}</span>
+                  <span className="text-lg font-black font-mono text-stone-900">{formatarMoedaBRL(data.faturamentoBruto)}</span>
                 </div>
                 <div className="px-4 py-2.5 rounded-xl bg-orange-100 border-2 border-orange-400 text-right shadow-xs">
                   <span className="text-[10px] uppercase font-extrabold text-orange-900 block">(-) Separar p/ Recompra</span>
-                  <span className="text-lg font-black font-mono text-orange-950">R$ {data.totalInsumosRecompra.toFixed(2)}</span>
+                  <span className="text-lg font-black font-mono text-orange-950">{formatarMoedaBRL(data.totalInsumosRecompra)}</span>
                 </div>
                 <div className="px-4 py-2.5 rounded-xl bg-emerald-100 border border-emerald-300 text-right">
                   <span className="text-[10px] uppercase font-bold text-emerald-900 block">(=) Saldo s/ Insumos</span>
-                  <span className="text-lg font-black font-mono text-emerald-950">R$ {data.faturamentoLiquidoSemInsumos.toFixed(2)}</span>
+                  <span className="text-lg font-black font-mono text-emerald-950">{formatarMoedaBRL(data.faturamentoLiquidoSemInsumos)}</span>
                 </div>
               </div>
             </div>
@@ -365,7 +368,7 @@ export default function RelatoriosPage() {
                             {ins.quantidadeTotal} {ins.unidade}
                           </td>
                           <td className="p-3 text-right font-mono text-xs text-foreground/60">
-                            R$ {ins.custoUnitarioMedio.toFixed(2)}/{ins.unidade}
+                            {formatarMoedaBRL(ins.custoUnitarioMedio)}/{ins.unidade}
                           </td>
                           <td className="p-3 text-center font-mono text-xs text-foreground/80">
                             {ins.atendimentos}x
@@ -376,7 +379,7 @@ export default function RelatoriosPage() {
                             </span>
                           </td>
                           <td className="p-3 text-right font-mono font-black text-orange-800">
-                            R$ {ins.custoTotalRecompra.toFixed(2)}
+                            {formatarMoedaBRL(ins.custoTotalRecompra)}
                           </td>
                         </tr>
                       ))}
@@ -387,7 +390,7 @@ export default function RelatoriosPage() {
                           Total Geral de Insumos (Separar do Financeiro para Recompra de Produtos):
                         </td>
                         <td className="p-3.5 text-right font-mono text-base font-black text-orange-950">
-                          R$ {data.totalInsumosRecompra.toFixed(2)}
+                          {formatarMoedaBRL(data.totalInsumosRecompra)}
                         </td>
                       </tr>
                     </tfoot>
@@ -506,7 +509,7 @@ export default function RelatoriosPage() {
                                           <strong className="text-foreground font-mono">{item.quantidade}</strong> atendimentos ({item.porcentagem}%)
                                         </p>
                                         <p className="font-mono text-gold-dim font-bold">
-                                          Faturamento: R$ {item.faturamento.toFixed(2)}
+                                          Faturamento: {formatarMoedaBRL(item.faturamento)}
                                         </p>
                                       </div>
                                     );
@@ -551,7 +554,7 @@ export default function RelatoriosPage() {
                               <div className="flex justify-between items-center text-[10px] text-foreground/50 mt-1">
                                 <span>Faturamento:</span>
                                 <span className="font-mono font-bold text-foreground/80">
-                                  R$ {item.faturamento.toFixed(2)}
+                                  {formatarMoedaBRL(item.faturamento)}
                                 </span>
                               </div>
                             </div>
@@ -587,8 +590,8 @@ export default function RelatoriosPage() {
                                 </div>
                               </div>
                               <div className="text-right shrink-0 font-mono text-[11px]">
-                                <span className="font-bold text-gold-dim block">R$ {item.faturamento.toFixed(2)}</span>
-                                <span className="text-[10px] text-foreground/40 block">Méd: R$ {(item.faturamento / Math.max(item.quantidade, 1)).toFixed(0)}</span>
+                                <span className="font-bold text-gold-dim block">{formatarMoedaBRL(item.faturamento)}</span>
+                                <span className="text-[10px] text-foreground/40 block">Méd: {formatarMoedaBRL(item.faturamento / Math.max(item.quantidade, 1))}</span>
                               </div>
                             </div>
                           );
@@ -633,7 +636,7 @@ export default function RelatoriosPage() {
                               fontSize={11} 
                               tickLine={false} 
                               axisLine={false} 
-                              tickFormatter={(v) => `R$${v}`} 
+                              tickFormatter={(v) => formatarMoedaBRL(v)} 
                             />
                             <Tooltip 
                               cursor={{ fill: 'var(--foreground)', opacity: 0.04 }}
@@ -646,7 +649,7 @@ export default function RelatoriosPage() {
                               }}
                               itemStyle={{ color: 'var(--foreground)', fontWeight: 600 }}
                               formatter={(val: any, name: any, item: any) => [
-                                `R$ ${Number(val).toFixed(2)} (${item?.payload?.atendimentos || 0} atendimentos)`,
+                                `${formatarMoedaBRL(Number(val))} (${item?.payload?.atendimentos || 0} atendimentos)`,
                                 'Faturamento'
                               ]}
                             />
@@ -723,7 +726,7 @@ export default function RelatoriosPage() {
                               <div className="space-y-1">
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-100 text-orange-950 border border-orange-300 font-mono font-bold text-xs">
                                   <Beaker size={11} className="text-orange-700" />
-                                  R$ {item.custoInsumos.toFixed(2)}
+                                  {formatarMoedaBRL(item.custoInsumos)}
                                 </span>
                                 {item.insumos && item.insumos.length > 0 && (
                                   <div className="flex flex-wrap gap-1">
@@ -751,10 +754,10 @@ export default function RelatoriosPage() {
                             </span>
                           </td>
                           <td className="py-3.5 text-right font-extrabold text-gold font-mono">
-                            R$ {item.valor.toFixed(2)}
+                            {formatarMoedaBRL(item.valor)}
                           </td>
                           <td className="py-3.5 text-right font-bold text-emerald-700 font-mono">
-                            R$ {item.valorLiquidoSemInsumos.toFixed(2)}
+                            {formatarMoedaBRL(item.valorLiquidoSemInsumos)}
                           </td>
                         </tr>
                       );
@@ -763,17 +766,17 @@ export default function RelatoriosPage() {
                   <tfoot>
                     <tr className="border-t-2 border-[var(--border-subtle)] bg-foreground/[0.03] font-extrabold text-xs">
                       <td colSpan={4} className="py-3.5 px-2 uppercase text-foreground/70">
-                        Totais Consolidados do Período ({data.totalAtendimentos} atendimentos concluídos):
+                        Totais do Período — realizado ({data.totalAtendimentos} concluídos; previsto a realizar: {formatarMoedaBRL(data.faturamentoPrevisto)}):
                       </td>
                       <td className="py-3.5 font-mono text-orange-800">
-                        Separar Insumos: R$ {data.totalInsumosRecompra.toFixed(2)}
+                        Separar Insumos: {formatarMoedaBRL(data.totalInsumosRecompra)}
                       </td>
                       <td className="py-3.5"></td>
                       <td className="py-3.5 text-right font-mono text-gold text-sm">
-                        R$ {data.faturamentoBruto.toFixed(2)}
+                        {formatarMoedaBRL(data.faturamentoBruto)}
                       </td>
                       <td className="py-3.5 text-right font-mono text-emerald-800 text-sm">
-                        R$ {data.faturamentoLiquidoSemInsumos.toFixed(2)}
+                        {formatarMoedaBRL(data.faturamentoLiquidoSemInsumos)}
                       </td>
                     </tr>
                   </tfoot>

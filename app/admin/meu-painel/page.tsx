@@ -1,5 +1,6 @@
 'use client';
 
+import { hojeBRT, somarDias } from '@/lib/data-brt';
 import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { 
@@ -168,7 +169,7 @@ export default function MeuPainelPage() {
   const [novoAgModalOpen, setNovoAgModalOpen] = useState(false);
   const [novoAgClienteId, setNovoAgClienteId] = useState('');
   const [novoAgServicoId, setNovoAgServicoId] = useState('');
-  const [novoAgData, setNovoAgData] = useState(new Date().toISOString().split('T')[0]);
+  const [novoAgData, setNovoAgData] = useState(hojeBRT());
   const [novoAgHoraInicio, setNovoAgHoraInicio] = useState('10:00');
   const [novoAgDuracaoMin, setNovoAgDuracaoMin] = useState('60');
   const [novoAgBuscaCliente, setNovoAgBuscaCliente] = useState('');
@@ -187,7 +188,7 @@ export default function MeuPainelPage() {
   // Regras de comissão
   const [regrasComissao, setRegrasComissao] = useState<RegraComissao[]>([]);
 
-  const hoje = new Date().toISOString().split('T')[0];
+  const hoje = hojeBRT();
   const [selectedDate, setSelectedDate] = useState<string>(hoje);
   const [loadingAgendamentos, setLoadingAgendamentos] = useState<boolean>(false);
   const [pendenciasPassadas, setPendenciasPassadas] = useState<Agendamento[]>([]);
@@ -286,7 +287,7 @@ export default function MeuPainelPage() {
       setLoading(true);
       const [ags, cls, srvs, est, profs, regras] = await Promise.all([
         fetchAgendamentos({ data: selectedDate }),
-        fetchClientes(),
+        fetchClientes({ basico: true }),
         fetchServicos(),
         fetchEstoque(),
         fetchProfissionais(),
@@ -517,9 +518,7 @@ export default function MeuPainelPage() {
           label = 'Pago / Quitado';
           cor = 'text-foreground/60 bg-foreground/5 border-foreground/20';
         } else if (c.payment_method === 'CREDITO') {
-          const d = new Date(dataCriacao + 'T12:00:00');
-          d.setDate(d.getDate() + 30);
-          dueDate = d.toISOString().split('T')[0];
+          dueDate = somarDias(dataCriacao, 30);
           if (dueDate <= hoje) {
             statusItem = 'LIBERADO';
             label = 'Liberado (D+30 Cumprido)';
@@ -778,7 +777,7 @@ export default function MeuPainelPage() {
       sessoes_utilizadas: 0,
       sessoes_restantes: sessoes,
       valor_total_pago: valor,
-      data_aquisicao: new Date().toISOString().split('T')[0],
+      data_aquisicao: hojeBRT(),
       status: 'ATIVO',
     };
     const ok = await salvarPacoteCliente(novo);

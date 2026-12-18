@@ -14,6 +14,7 @@ import {
   criarServico, atualizarServico, excluirServico,
 } from '@/lib/supabase-queries';
 import type { Servico, Profissional, ProfissionalServico } from '@/lib/gestao-types';
+import { formatarMoedaBRL } from '@/lib/data-brt';
 
 export default function ServicosPage() {
   const { isReadOnly } = useModulePermission('servicos');
@@ -300,9 +301,9 @@ export default function ServicosPage() {
                     <td className="py-3 pr-4"><span className="px-2 py-0.5 rounded-full text-xs bg-gold/10 text-gold">{s.categoria}</span></td>
                     <td className="py-3 pr-4 text-foreground/70"><Clock size={13} className="inline mr-1" />{s.duracao_min} min</td>
                     <td className="py-3 pr-4 text-gold font-semibold">
-                      {s.preco_variavel 
-                        ? (s.preco_maximo ? `R$ ${Number(s.preco).toFixed(2)} - R$ ${Number(s.preco_maximo).toFixed(2)}` : `A partir de R$ ${Number(s.preco).toFixed(2)}`)
-                        : `R$ ${Number(s.preco).toFixed(2)}`}
+                      {s.preco_variavel
+                        ? (s.preco_maximo ? `${formatarMoedaBRL(s.preco)} - ${formatarMoedaBRL(s.preco_maximo)}` : `A partir de ${formatarMoedaBRL(s.preco)}`)
+                        : formatarMoedaBRL(s.preco)}
                     </td>
                     
                     <td className="py-3 pr-4 text-foreground/60 text-xs">

@@ -2,6 +2,7 @@ import { getSupabaseServiceClient } from '@/lib/supabase/server';
 import {
   SessaoMarketingConfig, MarketingAutomacaoConfig, CONFIG_PADRAO_MARKETING
 } from './marketing-types';
+import { horaAtualBRT as horaAtualBRTBase } from './data-brt';
 
 export * from './marketing-types';
 
@@ -12,8 +13,7 @@ const SETTING_KEY_LAST_SENT = 'marketing_ultimo_disparo_ts';
  * Retorna a hora atual no fuso horário do Brasil (BRT, UTC-3) no formato "HH:MM"
  */
 export function horaAtualBRT(): string {
-  const agora = new Date(Date.now() - 3 * 60 * 60 * 1000);
-  return agora.toISOString().slice(11, 16);
+  return horaAtualBRTBase();
 }
 
 /**

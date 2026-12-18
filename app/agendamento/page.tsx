@@ -28,6 +28,7 @@ import type { Servico, Profissional, ProfissionalServico } from '@/lib/gestao-ty
 import { obterHorariosSalao, DEFAULT_HORARIOS_SALAO } from '@/lib/ia-config';
 import { normalizarTelefoneDestino } from '@/lib/whatsapp';
 import { GRADE_AGENDA_MINUTOS } from '@/lib/agenda-grade';
+import { hojeBRT, somarDias, diaSemanaDe } from '@/lib/data-brt';
 
 const DIAS_CHAVE = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
 
@@ -333,13 +334,14 @@ export default function AgendamentoPage() {
   // Cálculo de Datas Disponíveis (Próximos 14 dias)
   const datasDisponiveis = useMemo(() => {
     const lista: Array<{ value: string; label: string; diaSemana: number; abertoSalao: boolean; profAtende: boolean }> = [];
-    const hojeObj = new Date();
+    // Hoje em BRT: depois das 21h o toISOString (UTC) já apontava amanhã e
+    // o cliente perdia o dia atual da lista.
+    const hojeISO = hojeBRT();
 
     for (let i = 0; i < 14; i++) {
-      const d = new Date(hojeObj);
-      d.setDate(d.getDate() + i);
-      const diaSemana = d.getDay();
-      const isoDate = d.toISOString().split('T')[0];
+      const isoDate = somarDias(hojeISO, i);
+      const diaSemana = diaSemanaDe(isoDate);
+      const d = new Date(`${isoDate}T12:00:00Z`);
       const horariosSalao = typeof window !== 'undefined' ? obterHorariosSalao() : DEFAULT_HORARIOS_SALAO;
       const salaoAberto = (horariosSalao[diaSemana] || DEFAULT_HORARIOS_SALAO[diaSemana]).aberto;
 
@@ -354,7 +356,7 @@ export default function AgendamentoPage() {
 
       lista.push({
         value: isoDate,
-        label: d.toLocaleDateString('pt-BR', { weekday: 'short', day: 'numeric', month: 'short' }),
+        label: d.toLocaleDateString('pt-BR', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }),
         diaSemana,
         abertoSalao: salaoAberto,
         profAtende,
@@ -439,7 +441,7 @@ export default function AgendamentoPage() {
     setLoading(true);
     try {
       // Envia data fictícia de "hoje" e "00:00" para passar pela validação da API
-      const hojeStr = new Date().toISOString().split('T')[0];
+      const hojeStr = hojeBRT();
       const enderecoComposto = comporEndereco({
         rua: formData.rua,
         numero: formData.numero,
@@ -1096,7 +1098,7 @@ export default function AgendamentoPage() {
                   <span className="text-xs text-foreground/60 font-bold">Ou escolha uma data futura no calendário:</span>
                   <input
                     type="date"
-                    min={new Date().toISOString().split('T')[0]}
+                    min={hojeBRT()}
                     value={formData.data}
                     onChange={(e) => handleInputChange('data', e.target.value)}
                     className="w-full sm:w-auto bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg px-4 py-2 text-sm text-foreground focus:outline-none focus:border-gold cursor-pointer"

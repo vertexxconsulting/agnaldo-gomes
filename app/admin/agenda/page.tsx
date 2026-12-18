@@ -23,6 +23,7 @@ import { obterHorariosSalao, DEFAULT_HORARIOS_SALAO } from '@/lib/ia-config';
 import { supabase } from '@/lib/supabase';
 import { ROLES, getUserRole, getTrustedRole, getLowPrivilegeRole, fromDbRole, normalizeRole, isOwner } from '@/lib/auth';
 import { GRADE_AGENDA_MINUTOS } from '@/lib/agenda-grade';
+import { hojeBRT } from '@/lib/data-brt';
 
 /**
  * Cores por segmento de fluxo da Agenda (definidas por processo):
@@ -400,7 +401,7 @@ function isProfissionalSessaoCabelo(p: Profissional): boolean {
 function AgendaContent() {
   const { isReadOnly } = useModulePermission('agenda');
   const searchParams = useSearchParams();
-  const hoje = new Date().toISOString().split('T')[0];
+  const hoje = hojeBRT();
   const [dataSelecionada, setDataSelecionada] = useState(searchParams.get('date') || hoje);
   const [profFiltro, setProfFiltro] = useState<string>('todos');
   const [categoriaFiltro, setCategoriaFiltro] = useState<'todas' | 'Cabelo' | 'Unhas' | string>('todas');
@@ -547,6 +548,7 @@ function AgendaContent() {
   const [novoClienteNome, setNovoClienteNome] = useState('');
   const [novoClienteTelefone, setNovoClienteTelefone] = useState('');
   const [salvandoNovoCliente, setSalvandoNovoCliente] = useState(false);
+  const [salvandoAgendamento, setSalvandoAgendamento] = useState(false);
   const clienteSearchContainerRef = useRef<HTMLDivElement>(null);
 
   // Busca de cliente na visualização da Agenda
@@ -678,7 +680,7 @@ function AgendaContent() {
         fetchAgendamentos(),
         fetchBloqueios(),
         fetchProfissionais(),
-        fetchClientes(),
+        fetchClientes({ basico: true }),
         fetchServicos(),
         fetchProfissionalServico(),
         fetchEstoque(true),
@@ -1094,14 +1096,14 @@ function AgendaContent() {
       const success = await atualizarStatusAgendamento(id, status);
 
       if (success) {
-        // Atualizar estado local
+        // Só reflete na tela o que o servidor realmente salvou
         setAgendamentos(prev => prev.map(a => a.id === id ? { ...a, status } : a));
       } else {
-        setAgendamentos(prev => prev.map(a => a.id === id ? { ...a, status } : a));
+        toast.error('Não foi possível salvar o novo status. A agenda não foi alterada.');
       }
     } catch (err) {
       console.error('Erro ao atualizar status:', err);
-      setAgendamentos(prev => prev.map(a => a.id === id ? { ...a, status } : a));
+      toast.error('Não foi possível salvar o novo status. A agenda não foi alterada.');
     }
   }
 
@@ -2002,7 +2004,23 @@ function AgendaContent() {
     setShowForm(true);
   };
 
+  // Trava de double-submit: duplo clique não duplica (nem as 24
+  // projeções da recorrência). O botão também fica desabilitado.
+  const salvandoAgendamentoRef = useRef(false);
   const handleSalvarAgendamento = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (salvandoAgendamentoRef.current) return;
+    salvandoAgendamentoRef.current = true;
+    setSalvandoAgendamento(true);
+    try {
+      await handleSalvarAgendamentoInterno(e);
+    } finally {
+      salvandoAgendamentoRef.current = false;
+      setSalvandoAgendamento(false);
+    }
+  };
+
+  const handleSalvarAgendamentoInterno = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isReadOnly) {
       toast.error('Ação bloqueada: seu perfil possui permissão somente de leitura na Agenda.');
@@ -5571,8 +5589,8 @@ function AgendaContent() {
                   <Button type="button" variant="outline" onClick={() => { setShowForm(false); setEditingApptId(null); }}>
                     Voltar
                   </Button>
-                  <Button type="submit" variant="primary" className="font-bold">
-                    {editingApptId ? 'Salvar Alterações' : 'Salvar Agendamento'}
+                  <Button type="submit" variant="primary" className="font-bold" disabled={salvandoAgendamento}>
+                    {salvandoAgendamento ? 'Salvando...' : editingApptId ? 'Salvar Alterações' : 'Salvar Agendamento'}
                   </Button>
                 </div>
               </div>

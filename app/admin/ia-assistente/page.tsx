@@ -34,32 +34,29 @@ export default function IAAssistentePage() {
   const [disparandoCron, setDisparandoCron] = useState(false);
   const [resultadoCron, setResultadoCron] = useState<string | null>(null);
 
-  const handleDispararRelatorio = () => {
+  const handleDispararRelatorio = async () => {
     setDisparandoCron(true);
     setResultadoCron(null);
-    
-    // Monta o texto do relatório baseado nas configurações
-    const freq = config.relatorios.frequencia === 'diario' ? 'DIÁRIO' : config.relatorios.frequencia === 'semanal' ? 'SEMANAL' : 'MENSAL';
-    const periodo = config.relatorios.frequencia === 'semanal' 
-      ? `Semana com fechamento às ${['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'][config.relatorios.diaSemana ?? 0]}`
-      : config.relatorios.frequencia === 'mensal' ? 'Mês completo' : `Dia atual (apurado às ${config.relatorios.horarioEnvio} BRT)`;
-
-    const msg = `📊 *STUDIO AGNALDO GOMES — RELATÓRIO ${freq}*\n\n` +
-      `Período: ${periodo}\n\n` +
-      `• *Faturamento:* R$ 1.450,00\n` +
-      `• *Atendimentos:* 12 clientes atendidos\n` +
-      `• *Profissional destaque:* Agnaldo Gomes\n` +
-      `• *Cancelamentos:* 0 registros\n\n` +
-      `💡 _Gerado automaticamente pelo Sistema de Gestão Inteligente._`;
-
-    const fone = config.relatorios.whatsappAgnaldo.replace(/\D/g, '');
-    
-    setTimeout(() => {
-      // Abre o WhatsApp (tenta app nativo primeiro, depois web)
-      window.open(`https://api.whatsapp.com/send?phone=${fone}&text=${encodeURIComponent(msg)}`, '_blank');
-      setResultadoCron('✅ Redirecionado para o WhatsApp com sucesso!');
+    try {
+      // Disparo REAL pela rota do relatório (sessão admin): os números vêm
+      // do banco e o envio é pelo WhatsApp do Studio. Nada de texto
+      // simulado com valor inventado abrindo wa.me como "sucesso".
+      const res = await fetch('/api/cron/relatorio-ia', { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.sucesso) {
+        const detalhe = data?.erro || data?.error || data?.motivo || `HTTP ${res.status}`;
+        setResultadoCron(`❌ Falha ao enviar o relatório: ${detalhe}`);
+        return;
+      }
+      setResultadoCron(
+        `✅ Relatório enviado no WhatsApp (${data.periodo ?? 'período atual'}): ` +
+        `${data.atendimentos ?? 0} atendimento(s) concluído(s).`,
+      );
+    } catch (err: any) {
+      setResultadoCron(`❌ Falha ao enviar o relatório: ${err?.message || 'erro de rede'}`);
+    } finally {
       setDisparandoCron(false);
-    }, 600);
+    }
   };
 
   useEffect(() => {

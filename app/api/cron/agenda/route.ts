@@ -11,7 +11,7 @@
  * NOTA: maxDuration = 300s para suportar múltiplos disparos com intervalo de 1 min cada.
  */
 import { NextResponse } from 'next/server';
-import { autorizadoCron, headersPropagacaoCron, hojeBRT } from '@/lib/cron-auth';
+import { autorizadoCron, headersPropagacaoCron, hojeBRT, somarDias } from '@/lib/cron-auth';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
 import {
   msgConfirmacaoVespera, msgLembreteMesmoDia,
@@ -25,12 +25,6 @@ import {
 
 // Estende o timeout da função serverless para até 300 segundos (plano Pro do Vercel)
 export const maxDuration = 300;
-
-function adicionarDias(iso: string, dias: number): string {
-  const d = new Date(`${iso}T12:00:00`);
-  d.setDate(d.getDate() + dias);
-  return d.toISOString().slice(0, 10);
-}
 
 type Agendamento = {
   id: string;
@@ -53,7 +47,7 @@ export async function GET(req: Request) {
   const tipoFiltro = url.searchParams.get('tipo'); // ex: 'lembrete_hoje' ou 'confirmacao_vespera'
 
   const hoje = hojeBRT();
-  const amanha = adicionarDias(hoje, 1);
+  const amanha = somarDias(hoje, 1);
   const horaAtual = horaAtualBRT();
 
   try {

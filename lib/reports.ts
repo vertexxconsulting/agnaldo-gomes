@@ -1,4 +1,5 @@
 import { getAgendamentos, getServicos, getProfissionais, getClientes } from './mock-data';
+import { partesBRT, periodoMesBRT, periodoDoMes, nomeMesBR, hojeBRT } from './data-brt';
 import type { Agendamento, Servico, Profissional, Cliente, InsumoAtendimento } from './gestao-types';
 
 export type TipoPeriodoRelatorio = 'dia' | 'mes_atual' | 'mes_anterior' | 'ano_atual' | 'ano_anterior' | 'mes_especifico' | 'ano_especifico' | 'personalizado' | 'todos';
@@ -53,7 +54,13 @@ export interface ReportData {
   tituloPeriodo: string;
   dataInicio: string;
   dataFim: string;
+  /** Faturamento REALIZADO: só atendimentos concluídos (status concluido). */
   faturamentoBruto: number;
+  /** Previsto/a realizar: pendente+confirmado+em_atendimento no período (NÃO é faturamento). */
+  faturamentoPrevisto: number;
+  atendimentosPrevistos: number;
+  /** Concluídos / (concluídos + cancelados + no-show), 0..100 — nunca passa de 100. */
+  taxaConclusao: number;
   totalInsumosRecompra: number;
   faturamentoLiquidoSemInsumos: number;
   atendimentosComInsumos: number;
@@ -155,9 +162,11 @@ export async function gerarRelatorioFiltrado(filtro: FiltroRelatorio): Promise<R
     getClientes(),
   ]);
 
-  const hoje = new Date();
-  const anoAtual = hoje.getFullYear();
-  const mesAtual = hoje.getMonth() + 1; // 1-12
+  // "Hoje"/mês/ano no fuso BRT: no servidor (UTC) e após as 21h BRT o
+  // relógio local/UTC já estaria no dia/mês seguinte.
+  const hoje = partesBRT();
+  const anoAtual = hoje.ano;
+  const mesAtual = hoje.mes; // 1-12
 
   let dtInicio = '';
   let dtFim = '';
@@ -165,7 +174,7 @@ export async function gerarRelatorioFiltrado(filtro: FiltroRelatorio): Promise<R
 
   switch (filtro.tipo) {
     case 'dia': {
-      const d = filtro.dataEspecifica || hoje.toISOString().split('T')[0];
+      const d = filtro.dataEspecifica || hojeBRT();
       dtInicio = d;
       dtFim = d;
       const [ano, mes, dia] = d.split('-');
@@ -173,35 +182,28 @@ export async function gerarRelatorioFiltrado(filtro: FiltroRelatorio): Promise<R
       break;
     }
     case 'mes_atual': {
-      const strMes = String(mesAtual).padStart(2, '0');
-      dtInicio = `${anoAtual}-${strMes}-01`;
-      const ultimoDia = new Date(anoAtual, mesAtual, 0).getDate();
-      dtFim = `${anoAtual}-${strMes}-${String(ultimoDia).padStart(2, '0')}`;
-      const nomeMes = new Intl.DateTimeFormat('pt-BR', { month: 'long' }).format(hoje);
-      titulo = `Mês Atual (${nomeMes.charAt(0).toUpperCase() + nomeMes.slice(1)}/${anoAtual})`;
+      const per = periodoMesBRT(0);
+      dtInicio = per.inicio;
+      dtFim = per.fim;
+      const nomeMes = nomeMesBR(per.ano, per.mes);
+      titulo = `Mês Atual (${nomeMes.charAt(0).toUpperCase() + nomeMes.slice(1)}/${per.ano})`;
       break;
     }
     case 'mes_anterior': {
-      const dtMesAnt = new Date(anoAtual, mesAtual - 2, 1);
-      const anoAnt = dtMesAnt.getFullYear();
-      const mesAnt = dtMesAnt.getMonth() + 1;
-      const strMesAnt = String(mesAnt).padStart(2, '0');
-      dtInicio = `${anoAnt}-${strMesAnt}-01`;
-      const ultimoDiaAnt = new Date(anoAnt, mesAnt, 0).getDate();
-      dtFim = `${anoAnt}-${strMesAnt}-${String(ultimoDiaAnt).padStart(2, '0')}`;
-      const nomeMes = new Intl.DateTimeFormat('pt-BR', { month: 'long' }).format(dtMesAnt);
-      titulo = `Mês Anterior (${nomeMes.charAt(0).toUpperCase() + nomeMes.slice(1)}/${anoAnt})`;
+      const per = periodoMesBRT(-1);
+      dtInicio = per.inicio;
+      dtFim = per.fim;
+      const nomeMes = nomeMesBR(per.ano, per.mes);
+      titulo = `Mês Anterior (${nomeMes.charAt(0).toUpperCase() + nomeMes.slice(1)}/${per.ano})`;
       break;
     }
     case 'mes_especifico': {
       const ano = filtro.ano || anoAtual;
       const mes = filtro.mes || mesAtual;
-      const strMes = String(mes).padStart(2, '0');
-      dtInicio = `${ano}-${strMes}-01`;
-      const ultimoDia = new Date(ano, mes, 0).getDate();
-      dtFim = `${ano}-${strMes}-${String(ultimoDia).padStart(2, '0')}`;
-      const dRef = new Date(ano, mes - 1, 1);
-      const nomeMes = new Intl.DateTimeFormat('pt-BR', { month: 'long' }).format(dRef);
+      const per = periodoDoMes(ano, mes);
+      dtInicio = per.inicio;
+      dtFim = per.fim;
+      const nomeMes = nomeMesBR(ano, mes);
       titulo = `${nomeMes.charAt(0).toUpperCase() + nomeMes.slice(1)}/${ano}`;
       break;
     }
@@ -240,15 +242,37 @@ export async function gerarRelatorioFiltrado(filtro: FiltroRelatorio): Promise<R
     }
   }
 
-  // Filtrar agendamentos pelo intervalo de datas
+  // Filtrar agendamentos pelo intervalo de datas, sem linhas duplicadas:
+  // a mesma linha (mesmo id) vinda repetida da consulta conta uma vez só.
+  const idsVistos = new Set<string>();
   const filtrados = agendamentos.filter(a => {
     if (!a.data) return false;
-    return a.data >= dtInicio && a.data <= dtFim;
+    if (a.data < dtInicio || a.data > dtFim) return false;
+    if (a.id) {
+      if (idsVistos.has(a.id)) return false;
+      idsVistos.add(a.id);
+    }
+    return true;
   });
 
-  const concluidos = filtrados.filter(a => a.status === 'concluido' || a.status === 'confirmado' || a.status === 'em_atendimento');
+  // REALIZADO é só o que foi concluído. Confirmado/em atendimento/pendente
+  // (inclusive futuro) é PREVISTO — somar isso como faturamento era o erro
+  // apontado na auditoria ("faturamento" de atendimento que nunca aconteceu).
+  const concluidos = filtrados.filter(a => a.status === 'concluido');
   const concluidosPrincipais = concluidos.filter(a => !a.unificado_em_id);
+  const previstos = filtrados.filter(a =>
+    a.status === 'pendente' || a.status === 'confirmado' || a.status === 'em_atendimento');
+  const previstosPrincipais = previstos.filter(a => !a.unificado_em_id);
+  const faturamentoPrevisto = Number(previstosPrincipais.reduce((acc, a) =>
+    acc + obterValorEfetivoAgendamento(a, servicos), 0).toFixed(2));
   const cancelados = filtrados.filter(a => a.status === 'cancelado' || a.status === 'no_show');
+  const canceladosPrincipais = cancelados.filter(a => !a.unificado_em_id);
+  // Taxa de conclusão sobre o que já se resolveu; teto de 100% por construção
+  // (numerador é subconjunto do denominador, mesma base sem unificados).
+  const baseTaxa = concluidosPrincipais.length + canceladosPrincipais.length;
+  const taxaConclusao = baseTaxa > 0
+    ? Math.min(100, Math.round((concluidosPrincipais.length / baseTaxa) * 100))
+    : 0;
 
   // Faturamento Bruto & Fundo de Recompra de Insumos
   const faturamento = Number(concluidosPrincipais.reduce((acc, a) => {
@@ -386,11 +410,14 @@ export async function gerarRelatorioFiltrado(filtro: FiltroRelatorio): Promise<R
     dataInicio: dtInicio,
     dataFim: dtFim,
     faturamentoBruto: faturamento,
+    faturamentoPrevisto,
+    atendimentosPrevistos: previstosPrincipais.length,
+    taxaConclusao,
     totalInsumosRecompra,
     faturamentoLiquidoSemInsumos,
     atendimentosComInsumos,
     totalAtendimentos: concluidosPrincipais.length,
-    totalCancelamentos: cancelados.length,
+    totalCancelamentos: canceladosPrincipais.length,
     ticketMedio,
     insumosParaRecompra,
     servicosMaisProcurados: servicosStats,

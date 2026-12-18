@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
-import { deductSalonInventoryForPaidOrder } from '@/lib/salon-stock-sync';
+import { deductSalonInventoryForPaidOrder, devolverEstoquePedido } from '@/lib/salon-stock-sync';
 import { getAsaasPayment } from '@/lib/asaas';
 import {
   timingSafeEqualStr,
@@ -286,10 +286,7 @@ async function handleAcademyPaid(supabase: any, payment: any, ref: AcademyRef) {
 
 async function handleRefund(supabase: any, payment: any, academyRef: AcademyRef | null, event: string) {
   if (!academyRef) {
-    // Loja: estorno/chargeback exige tratamento operacional (estoque,
-    // status) fora desta frente; registra sem alterar o pedido.
-    console.warn(`[asaas-webhook] Evento ${event} para pedido ${payment.externalReference}; requer ação manual.`);
-    return NextResponse.json({ received: true, ignored: true, reason: 'loja_refund_manual' });
+    return await handleLojaRefund(supabase, payment, event);
   }
 
   const { data: record, error } = await supabase
@@ -317,4 +314,83 @@ async function handleRefund(supabase: any, payment: any, academyRef: AcademyRef 
     );
   }
   return NextResponse.json({ received: true, success: true, type: 'academy', refunded: true });
+}
+
+/**
+ * Loja: cancelamento/estorno/chargeback devolve o estoque (fase 5).
+ * Status real reconsultado é a fonte da verdade; transição condicional
+ * de status decide quem devolve (devolverEstoquePedido também é
+ * idempotente). Pedido SHIPPED/DELIVERED não devolve automático
+ * (produto com o cliente — tratamento operacional manual) e estorno
+ * parcial idem (não devolve o pedido inteiro por reembolso parcial).
+ * Erro na devolução sobe: o Asaas reenvia e o retry refaz.
+ */
+async function handleLojaRefund(supabase: any, payment: any, event: string) {
+  const orderId = String(payment.externalReference || '');
+  const statusReal = String(payment.status || '').toUpperCase();
+  const statusEstorno = new Set([
+    'REFUNDED',
+    'REFUND_REQUESTED',
+    'CHARGEBACK_REQUESTED',
+    'CHARGEBACK_DISPUTE',
+    'DELETED',
+  ]);
+  if (event !== 'PAYMENT_DELETED' && !statusEstorno.has(statusReal)) {
+    console.warn(
+      `[asaas-webhook] Evento ${event} mas status real é ${payment.status} (pagamento ${payment.id}); não cancelando pedido.`
+    );
+    return NextResponse.json({ received: true, ignored: true, reason: 'status_not_refunded' });
+  }
+
+  const { data: order, error } = await supabase
+    .from('orders')
+    .select('id, status, total')
+    .eq('id', orderId)
+    .maybeSingle();
+  if (error) throw new Error(`Erro ao buscar pedido p/ estorno: ${error.message}`);
+  if (!order) {
+    console.warn(`[asaas-webhook] Estorno sem pedido: ${orderId}`);
+    return NextResponse.json({ received: true, ignored: true, reason: 'order_not_found' });
+  }
+
+  const refundedValue = Number(payment.refundedValue ?? payment.refundValue ?? NaN);
+  if (
+    event === 'PAYMENT_REFUNDED' &&
+    Number.isFinite(refundedValue) &&
+    refundedValue > 0 &&
+    refundedValue < Number(order.total) - 0.01
+  ) {
+    console.warn(
+      `[asaas-webhook] Estorno parcial no pedido ${orderId}: R$ ${refundedValue} de R$ ${order.total}; estoque NÃO devolvido automaticamente, requer ação manual.`
+    );
+    return NextResponse.json({ received: true, ignored: true, reason: 'partial_refund_manual' });
+  }
+
+  if (order.status === 'SHIPPED' || order.status === 'DELIVERED') {
+    console.warn(
+      `[asaas-webhook] Estorno de pedido ${order.status} ${orderId}; estoque não devolvido automaticamente.`
+    );
+    return NextResponse.json({ received: true, ignored: true, reason: 'order_already_shipped' });
+  }
+
+  if (order.status !== 'CANCELLED') {
+    const { data: updated, error: updateError } = await supabase
+      .from('orders')
+      .update({ status: 'CANCELLED', updated_at: new Date().toISOString() })
+      .eq('id', orderId)
+      .eq('status', order.status)
+      .select('id');
+    if (updateError) throw new Error(`Erro ao cancelar pedido estornado: ${updateError.message}`);
+    if (!updated || updated.length === 0) {
+      // Estado mudou em corrida (ex.: virou PAID/SHIPPED): não devolve
+      // às cegas; o reenvio reavalia com o estado novo.
+      return NextResponse.json({ received: true, ignored: true, reason: 'order_state_changed' });
+    }
+  }
+
+  const devolucao = await devolverEstoquePedido(orderId, `estorno Asaas (${event})`);
+  console.log(
+    `[asaas-webhook] Pedido ${orderId} cancelado por ${event}; estoque ${devolucao.duplicate ? 'já devolvido' : 'devolvido'}.`
+  );
+  return NextResponse.json({ received: true, success: true, type: 'loja', refunded: true });
 }
