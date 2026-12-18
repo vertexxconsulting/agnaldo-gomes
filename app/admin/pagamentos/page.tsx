@@ -2,6 +2,7 @@
 
 import { hojeBRT } from '@/lib/data-brt';
 import { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import Link from 'next/link';
 import {
   Wallet, DollarSign, ArrowDownRight, Plus, AlertTriangle, Coffee, Wrench, Users, Receipt, Archive, LockOpen, Lock,
@@ -385,9 +386,9 @@ export default function AdminFinanceiro() {
   };
 
   const handleAbrirCaixa = async () => {
-    if (isReadOnly) { alert('Ação bloqueada: seu perfil possui permissão somente de leitura no Financeiro.'); return; }
+    if (isReadOnly) { toast.error('Ação bloqueada: seu perfil possui permissão somente de leitura no Financeiro.'); return; }
     const valorNum = parseFloat(abrirCaixaValor.replace(',', '.'));
-    if (isNaN(valorNum) || valorNum < 0) return alert('Digite um valor inicial válido.');
+    if (isNaN(valorNum) || valorNum < 0) return toast.warning('Digite um valor inicial válido.');
 
     setActionLoading(true);
     try {
@@ -398,14 +399,14 @@ export default function AdminFinanceiro() {
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'Erro ao abrir caixa.');
+        toast.error(data.error || 'Erro ao abrir caixa.');
         return;
       }
       setCaixaAberto(data.caixa);
       setAbrirCaixaValor('');
       setTransacoes([]);
     } catch (err) {
-      alert('Erro ao conectar ao servidor para abrir o caixa.');
+      toast.error('Erro ao conectar ao servidor para abrir o caixa.');
     } finally {
       setActionLoading(false);
     }
@@ -413,6 +414,8 @@ export default function AdminFinanceiro() {
 
   const handleFecharCaixa = async () => {
     if (isReadOnly || !caixaAberto) return;
+    // confirm() mantido de propósito: não há modal de confirmação reutilizável no projeto
+    // e a ação é destrutiva/irreversível — migrar quando existir um ConfirmDialog padrão.
     if (!confirm('Deseja realmente fechar o caixa de hoje?')) return;
 
     // Calcula saldo final = inicial + receitas - despesas (apenas DINHEIRO)
@@ -436,14 +439,14 @@ export default function AdminFinanceiro() {
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'Erro ao fechar caixa.');
+        toast.error(data.error || 'Erro ao fechar caixa.');
         return;
       }
       setCaixaAberto(null);
       setTransacoes([]);
-      alert(`Caixa fechado com sucesso!\nSaldo final em Dinheiro Físico estimado: R$ ${saldoDinheiro.toFixed(2)}`);
+      toast.success('Caixa fechado com sucesso!', { description: `Saldo final em Dinheiro Físico estimado: R$ ${saldoDinheiro.toFixed(2)}` });
     } catch (err) {
-      alert('Erro ao fechar caixa.');
+      toast.error('Erro ao fechar caixa.');
     } finally {
       setActionLoading(false);
     }
@@ -451,11 +454,11 @@ export default function AdminFinanceiro() {
 
   const handleLancarDespesa = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isReadOnly) { alert('Ação bloqueada: seu perfil possui permissão somente de leitura no Financeiro.'); return; }
-    if (!caixaAberto) return alert('Abra o caixa do dia primeiro!');
+    if (isReadOnly) { toast.warning('Ação bloqueada: seu perfil possui permissão somente de leitura no Financeiro.'); return; }
+    if (!caixaAberto) return toast.warning('Abra o caixa do dia primeiro!');
 
     const valorNum = parseFloat(formAmount.replace(',', '.'));
-    if (isNaN(valorNum) || valorNum <= 0) return alert('Digite um valor válido.');
+    if (isNaN(valorNum) || valorNum <= 0) return toast.warning('Digite um valor válido.');
 
     const newTx = {
       caixa_id: caixaAberto.id,
@@ -476,7 +479,7 @@ export default function AdminFinanceiro() {
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'Erro ao lançar despesa.');
+        toast.error(data.error || 'Erro ao lançar despesa.');
         return;
       }
       setShowForm(false);
@@ -484,7 +487,7 @@ export default function AdminFinanceiro() {
       setFormAmount('');
       loadFinanceiro(); // recarrega
     } catch (err) {
-      alert('Erro ao lançar movimentação.');
+      toast.error('Erro ao lançar movimentação.');
     } finally {
       setActionLoading(false);
     }
@@ -728,7 +731,7 @@ export default function AdminFinanceiro() {
 
   // Confirmação e Contabilização pela Gestão
   const handleConfirmarGestao = async (ag: Agendamento, metodoCustom?: string, valorCustom?: number) => {
-    if (isReadOnly) { alert('Ação bloqueada: seu perfil possui permissão somente de leitura no Financeiro.'); return; }
+    if (isReadOnly) { toast.error('Ação bloqueada: seu perfil possui permissão somente de leitura no Financeiro.'); return; }
     setActionLoadingId(ag.id);
     try {
       const finalMetodo = metodoCustom || ag.payment_method || 'DINHEIRO';
@@ -747,7 +750,7 @@ export default function AdminFinanceiro() {
       });
 
       if (!confirmacao.ok) {
-        alert(confirmacao.error || 'Erro ao confirmar fechamento. Tente novamente.');
+        toast.error(confirmacao.error || 'Erro ao confirmar fechamento. Tente novamente.');
         return;
       }
       if (confirmacao.alreadyConfirmed) {
@@ -765,10 +768,10 @@ export default function AdminFinanceiro() {
       // demonstrativo acima é só prévia visual da mesma fórmula.
       const syncComissoes = await sincronizarComissoesDoAgendamento({ appointmentId: ag.id });
       if (!syncComissoes.ok) {
-        alert(
-          `Fechamento confirmado, mas a comissão NÃO foi gerada.\nMotivo: ${syncComissoes.error || 'erro desconhecido'}\n\n` +
-          'Abra o extrato deste atendimento e use "Re-sincronizar comissão" para tentar de novo (idempotente, não duplica nem mexe no caixa).'
-        );
+        toast.warning('Fechamento confirmado, mas a comissão NÃO foi gerada.', {
+          description: `Motivo: ${syncComissoes.error || 'erro desconhecido'}. Abra o extrato deste atendimento e use "Re-sincronizar comissão" para tentar de novo (idempotente, não duplica nem mexe no caixa).`,
+          duration: 10000,
+        });
       }
 
       // Se foi em DINHEIRO e o caixa físico estiver aberto, sincroniza no caixa
@@ -801,7 +804,7 @@ export default function AdminFinanceiro() {
       setEditingApptGestao(null);
       setExtratoComandaAppt(null);
     } catch (err: any) {
-      alert('Erro ao processar confirmação: ' + (err?.message || 'Erro de comunicação'));
+      toast.error('Erro ao processar confirmação: ' + (err?.message || 'Erro de comunicação'));
     } finally {
       setActionLoadingId(null);
     }
@@ -870,15 +873,15 @@ export default function AdminFinanceiro() {
       loadFinanceiro();
       await carregarAtendimentosDia(dataFiltro);
       if (falhasComissaoLote.length > 0) {
-        alert(
-          `Pré-fechamentos confirmados, mas a comissão NÃO foi gerada para:\n\n${falhasComissaoLote.join('\n')}\n\n` +
-          'Abra o extrato de cada um e use "Re-sincronizar comissão" (idempotente, não duplica nem mexe no caixa).'
-        );
+        toast.warning('Pré-fechamentos confirmados, mas a comissão NÃO foi gerada para:', {
+          description: `${falhasComissaoLote.join(' · ')}. Abra o extrato de cada um e use "Re-sincronizar comissão" (idempotente, não duplica nem mexe no caixa).`,
+          duration: 10000,
+        });
       } else {
-        alert('Todos os pré-fechamentos foram confirmados e contabilizados no sistema financeiro!');
+        toast.success('Todos os pré-fechamentos foram confirmados e contabilizados no sistema financeiro!');
       }
     } catch (err) {
-      alert('Erro ao confirmar em lote.');
+      toast.error('Erro ao confirmar em lote.');
     } finally {
       setBatchLoading(false);
     }
@@ -1826,7 +1829,7 @@ export default function AdminFinanceiro() {
                                   if (agendamentoPai) {
                                     handleAbrirExtratoFaturamento(agendamentoPai);
                                   } else {
-                                    alert('A comanda principal está registrada em outro lote ou registro.');
+                                    toast.warning('A comanda principal está registrada em outro lote ou registro.');
                                   }
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-foreground/10 hover:bg-foreground/20 text-foreground transition-colors border border-border-subtle"
@@ -2335,9 +2338,11 @@ export default function AdminFinanceiro() {
                       setActionLoadingId(ag.id);
                       try {
                         const sync = await sincronizarComissoesDoAgendamento({ appointmentId: ag.id });
-                        alert(sync.ok
-                          ? 'Comissão sincronizada no servidor (sem duplicar).'
-                          : `Comissão NÃO foi gerada.\nMotivo: ${sync.error || 'erro desconhecido'}`);
+                        if (sync.ok) {
+                          toast.success('Comissão sincronizada no servidor (sem duplicar).');
+                        } else {
+                          toast.warning('Comissão NÃO foi gerada.', { description: `Motivo: ${sync.error || 'erro desconhecido'}`, duration: 10000 });
+                        }
                       } finally {
                         setActionLoadingId(null);
                       }
