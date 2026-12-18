@@ -97,6 +97,35 @@ export async function createAsaasPayment(payment: AsaasPayment) {
   return data;
 }
 
+/**
+ * Reconsulta uma cobrança na API do Asaas (fonte da verdade para o
+ * webhook: nunca confiar só no payload recebido).
+ * Lança erro se a API não responder OK — o chamador deve responder
+ * 5xx para o Asaas reenviar o webhook.
+ */
+export async function getAsaasPayment(paymentId: string) {
+  if (!ASAAS_API_KEY) {
+    throw new Error('ASAAS_API_KEY não configurada no .env');
+  }
+  const res = await fetch(`${ASAAS_API_URL}/payments/${encodeURIComponent(paymentId)}`, {
+    headers: { access_token: ASAAS_API_KEY },
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.errors) {
+    const msg = data?.errors?.[0]?.description || `HTTP ${res.status}`;
+    throw new Error(`Falha ao reconsultar pagamento Asaas ${paymentId}: ${msg}`);
+  }
+  return data as {
+    id: string;
+    status: string;
+    value: number;
+    externalReference?: string;
+    customer?: string;
+    billingType?: string;
+    [key: string]: unknown;
+  };
+}
+
 export interface AsaasInvoice {
   payment: string; // ID da cobrança
   installment?: string;

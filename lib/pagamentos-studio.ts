@@ -1,65 +1,28 @@
 /**
- * Pagamentos do Studio — Mercado Pago (PIX real).
+ * Pagamentos do Studio — Mercado Pago (PIX real), módulo DUAL seguro.
  *
- * Fluxo:
- * 1. Credenciais (ACCESS_TOKEN) são salvas pelo admin em /admin/pagamentos
- *    (localStorage + variáveis de ambiente NEXT_PUBLIC_MP_* / MP_TOKEN do servidor).
- * 2. Ao gerar um pagamento PIX, o painel cria a cobrança via API REST do
- *    Mercado Pago e retorna o QR Code base64 + código copia-e-cola reais.
- * 3. Sem credenciais configuradas, mantém o comportamento de demonstração
- *    (código PIX local simulado), garantindo que nada quebra.
+ * - Navegador (ex.: /admin/noivas): chama as rotas internas
+ *   `/api/admin/studio/pix` (requireStudioAuth). O access token do MP
+ *   nunca é entregue ao cliente, nunca vai para localStorage e a chamada
+ *   à api.mercadopago.com acontece no servidor.
+ * - Este módulo é CLIENTE apenas. Código de servidor usa
+ *   `lib/pagamentos-studio-server.ts` diretamente (token nunca entra
+ *   no bundle do navegador, nem via import dinâmico).
+ *
+ * Sem credenciais configuradas, `isMPAtivo()` retorna false e
+ * `criarPixMercadoPago()` lança erro — os consumidores mantêm o fallback
+ * de demonstração que já tinham.
  */
 
+import { limparCredenciaisLegadasLocalStorage } from './payment-settings';
+
 export interface ConfiguracaoMP {
+  /**
+   * Token do MP. Preenchido SOMENTE em chamada server-side; no navegador
+   * vem sempre vazio (quem precisa do token usa a rota interna).
+   */
   accessToken: string;
   ativo: boolean;
-}
-
-const LS_KEY = 'studio-mp-config';
-export const ENV_TOKEN =
-  (typeof process !== 'undefined' && process.env?.MP_ACCESS_TOKEN) || '';
-
-/** Cache das credenciais vindas do Supabase (30s) */
-let mpConfigCache: ConfiguracaoMP | null = null;
-let mpConfigUpdatedAt = 0;
-
-export async function getMPConfig(): Promise<ConfiguracaoMP> {
-  if (mpConfigCache && Date.now() - mpConfigUpdatedAt < 30_000) return mpConfigCache;
-
-  try {
-    const { getPaymentSettings, isPaymentActive } = await import('./payment-settings');
-    const settings = await getPaymentSettings('mercado_pago');
-    const token = settings.access_token || ENV_TOKEN;
-    const ativo = (isPaymentActive(settings) && Boolean(token)) || ENV_TOKEN.length > 0;
-    const cfg: ConfiguracaoMP = { accessToken: token, ativo };
-    mpConfigCache = cfg;
-    mpConfigUpdatedAt = Date.now();
-    return cfg;
-  } catch {
-    // Log error but don't crash
-    console.error('Failed to fetch MP config from DB');
-  }
-  
-  return { accessToken: ENV_TOKEN, ativo: ENV_TOKEN.length > 0 };
-}
-
-export async function saveMPConfig(cfg: ConfiguracaoMP) {
-  try {
-    const { savePaymentSettings } = await import('./payment-settings');
-    await savePaymentSettings('mercado_pago', {
-      access_token: cfg.accessToken || null,
-      enabled: cfg.ativo,
-    });
-    // Invalida o cache para forçar a nova leitura do banco
-    mpConfigCache = null; 
-  } catch (e) {
-    console.error('Error saving MP config:', e);
-  }
-}
-
-export async function isMPAtivo(): Promise<boolean> {
-  const cfg = await getMPConfig();
-  return cfg.ativo;
 }
 
 export interface PixMPResult {
@@ -69,66 +32,95 @@ export interface PixMPResult {
   real: boolean; // true se veio do Mercado Pago, false se simulado
 }
 
+// Apaga `studio-mp-config`/`payment_settings:*` de versões antigas já na
+// primeira carga de qualquer tela que importe este módulo.
+limparCredenciaisLegadasLocalStorage();
+
 /**
- * Cria uma cobrança PIX no Mercado Pago (API REST oficial).
- * Retorna QR Code base64 e código copia-e-cola reais.
+ * Config do MP. Servidor: token + ativo (webhook/agendamento).
+ * Navegador: só `ativo`, via GET /api/admin/studio/pix — token vazio.
+ */
+export async function getMPConfig(): Promise<ConfiguracaoMP> {
+  limparCredenciaisLegadasLocalStorage();
+  try {
+    const res = await fetch('/api/admin/studio/pix', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (!res.ok) return { accessToken: '', ativo: false };
+    const data = (await res.json()) as { ativo?: boolean };
+    return { accessToken: '', ativo: Boolean(data.ativo) };
+  } catch {
+    return { accessToken: '', ativo: false };
+  }
+}
+
+/**
+ * Salva config do MP. Navegador: PUT /api/admin/payment-settings
+ * (requireAdminAuth — só admin grava credencial). Token vazio mantém o
+ * salvo; a resposta nunca traz o token de volta.
+ */
+export async function saveMPConfig(cfg: ConfiguracaoMP): Promise<void> {
+  limparCredenciaisLegadasLocalStorage();
+  const { savePaymentSettings } = await import('./payment-settings');
+  const result = await savePaymentSettings('mercado_pago', {
+    access_token: cfg.accessToken ? cfg.accessToken : undefined,
+    enabled: cfg.ativo,
+  });
+  if (!result.ok) throw new Error(result.msg);
+}
+
+export async function isMPAtivo(): Promise<boolean> {
+  const cfg = await getMPConfig();
+  return cfg.ativo;
+}
+
+/**
+ * Cria cobrança PIX real. Navegador: POST /api/admin/studio/pix.
+ * Servidor: direto no módulo server-only. Mesma assinatura/retorno de
+ * antes para a tela de noivas e para o agendamento não mudarem.
  */
 export async function criarPixMercadoPago(
   valor: number,
-  descricao: string
+  descricao: string,
 ): Promise<PixMPResult> {
-  const cfg = await getMPConfig();
-  if (!cfg.ativo || !cfg.accessToken) {
-    throw new Error('Mercado Pago não configurado');
-  }
-
-  const res = await fetch('https://api.mercadopago.com/v1/payments', {
+  limparCredenciaisLegadasLocalStorage();
+  const res = await fetch('/api/admin/studio/pix', {
     method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${cfg.accessToken}`,
-      'Content-Type': 'application/json',
-      'X-Idempotency-Key': `noiva-${Date.now()}`,
-    },
-    body: JSON.stringify({
-      transaction_amount: Number(valor.toFixed(2)),
-      description: descricao.slice(0, 124),
-      payment_method_id: 'pix',
-      payer: { email: 'agendamento@agnaldogomes.com.br' },
-    }),
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ valor, descricao }),
   });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`Mercado Pago (${res.status}): ${text.slice(0, 200)}`);
+  const data = (await res.json().catch(() => null)) as
+    | (Partial<PixMPResult> & { error?: string })
+    | null;
+  if (!res.ok || !data?.copia_e_cola) {
+    throw new Error(data?.error || 'Mercado Pago não configurado');
   }
-
-  const data = await res.json();
-  const pointOfInteraction = data.point_of_interaction?.transaction_data;
-  const qrCode = pointOfInteraction?.qr_code_base64 ?? '';
-  const copiaECola = pointOfInteraction?.qr_code ?? '';
-
-  if (!copiaECola) {
-    throw new Error('Resposta do Mercado Pago sem QR Code PIX');
-  }
-
   return {
-    qrcode_base64: qrCode,
-    copia_e_cola: copiaECola,
-    transaction_id: String(data.id ?? ''),
-    real: true,
+    qrcode_base64: data.qrcode_base64 ?? '',
+    copia_e_cola: data.copia_e_cola,
+    transaction_id: String(data.transaction_id ?? ''),
+    real: Boolean(data.real),
   };
 }
 
-/** Consulta o status de um pagamento no Mercado Pago */
-export async function consultarPagamentoMP(paymentId: string): Promise<{ status: string; }> {
-  const cfg = await getMPConfig();
-  if (!cfg.ativo) return { status: 'unknown' };
-  const res = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
-    headers: { Authorization: `Bearer ${cfg.accessToken}` },
-  });
-  if (!res.ok) return { status: 'unknown' };
-  const data = await res.json();
-  return { status: String(data.status ?? 'unknown') };
+/** Consulta o status de um pagamento (servidor ou rota interna). */
+export async function consultarPagamentoMP(
+  paymentId: string,
+): Promise<{ status: string }> {
+  limparCredenciaisLegadasLocalStorage();
+  try {
+    const res = await fetch(
+      `/api/admin/studio/pix/${encodeURIComponent(String(paymentId))}`,
+      { credentials: 'same-origin', cache: 'no-store' },
+    );
+    if (!res.ok) return { status: 'unknown' };
+    const data = (await res.json()) as { status?: string };
+    return { status: String(data.status ?? 'unknown') };
+  } catch {
+    return { status: 'unknown' };
+  }
 }
 
 export function formatBRL(v: number): string {

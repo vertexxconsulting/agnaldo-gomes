@@ -1,74 +1,78 @@
 import { NextResponse } from 'next/server';
+import { getSupabaseServiceClient } from '@/lib/supabase/server';
+import { rateLimit, getRateLimitHeaders } from '@/lib/rate-limit';
+import { getCoursePrice, validateCoupon } from '@/lib/academy-payments-server';
 
+/**
+ * Prévia de cupom do checkout Academy.
+ * Preço original e final são calculados no servidor a partir do preço
+ * real do curso no banco (antes `coursePrice` era 0 e o preço final
+ * saía zerado). Não consome o cupom — consumo só após pagamento.
+ * Rate limit por IP contra enumeração de códigos.
+ */
 export async function POST(req: Request) {
-  try {
-    const { code, courseId } = await req.json().catch(() => ({})) as { code?: string; courseId?: string };
-    if (!code || typeof code !== 'string') {
-      return NextResponse.json({ valid: false, error: 'Cupom não informado.' }, { status: 400 });
-    }
+  const ip =
+    req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+    req.headers.get('x-real-ip') ||
+    'unknown';
 
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-    if (!supabaseUrl || !anonKey) {
+  const rlResult = rateLimit(ip, { maxRequests: 10, windowMs: 60_000, keyPrefix: 'validate-coupon' });
+  const headers = getRateLimitHeaders(rlResult);
+  if (!rlResult.allowed) {
+    return NextResponse.json(
+      { valid: false, error: 'Muitas tentativas. Aguarde um minuto.' },
+      { status: 429, headers }
+    );
+  }
+
+  try {
+    const { code, courseId, cursoId } = (await req.json().catch(() => ({}))) as {
+      code?: string;
+      courseId?: string;
+      cursoId?: string;
+    };
+    const idCurso = String(courseId ?? cursoId ?? '').trim();
+    if (!code || typeof code !== 'string' || !idCurso) {
       return NextResponse.json(
-        { valid: false, error: 'Serviço de cupom indisponível (Supabase não configurado).' },
-        { status: 503 }
+        { valid: false, error: 'Cupom ou curso não informado.' },
+        { status: 400, headers }
       );
     }
 
-    const { createClient } = await import('@supabase/supabase-js');
-    const supabase = createClient(supabaseUrl, anonKey);
+    const supabase = await getSupabaseServiceClient();
 
-    const codeUpper = code.trim().toUpperCase();
-    const { data: coupon, error } = await supabase
-      .from('coupons')
-      .select('*')
-      .eq('code', codeUpper)
-      .eq('active', true)
-      .single();
-
-    if (error || !coupon) {
-      return NextResponse.json({ valid: false, error: 'Cupom não encontrado ou inválido.' }, { status: 400 });
+    const coursePrice = await getCoursePrice(supabase, idCurso);
+    if (!coursePrice || coursePrice.price <= 0) {
+      return NextResponse.json(
+        { valid: false, error: 'Curso não encontrado ou sem preço configurado.' },
+        { status: 404, headers }
+      );
     }
 
-    const agora = new Date();
-    if (agora < new Date(coupon.valid_from) || agora > new Date(coupon.valid_until)) {
-      return NextResponse.json({ valid: false, error: 'Cupom fora da validade.' }, { status: 400 });
+    const validation = await validateCoupon(supabase, code, idCurso, coursePrice.price);
+    if (!validation.ok) {
+      return NextResponse.json(
+        { valid: false, error: validation.error || 'Cupom inválido.' },
+        { status: 400, headers }
+      );
     }
 
-    if (coupon.used_count >= coupon.max_uses) {
-      return NextResponse.json({ valid: false, error: 'Cupom atingiu o limite de usos.' }, { status: 400 });
-    }
-
-    if (coupon.course_id && coupon.course_id !== courseId) {
-      return NextResponse.json({ valid: false, error: 'Este cupom não se aplica a este curso.' }, { status: 400 });
-    }
-
-    let finalPrice = 0;
-    const coursePrice = 0; // obtido pelo front-end a partir do course.price
-
-    if (coupon.discount_type === 'percent') {
-      finalPrice = coursePrice * (1 - Number(coupon.discount_value) / 100);
-    } else {
-      finalPrice = Math.max(0, coursePrice - Number(coupon.discount_value));
-    }
-
-    const discountLabel = coupon.discount_type === 'percent'
-      ? `Desconto de ${coupon.discount_value}%`
-      : `Desconto de R$ ${Number(coupon.discount_value).toFixed(2)}`;
-
-    return NextResponse.json({
-      valid: true,
-      couponId: coupon.id,
-      finalPrice,
-      discountLabel,
-      originalPrice: coursePrice,
-    });
+    return NextResponse.json(
+      {
+        valid: true,
+        couponId: validation.coupon?.id,
+        finalPrice: validation.finalPrice,
+        discount: validation.discount,
+        discountLabel: validation.discountLabel,
+        originalPrice: validation.originalPrice,
+      },
+      { headers }
+    );
   } catch (err) {
-    console.error('[api/checkout/validate-coupon]', err);
+    console.error('[api/academy/checkout/validate-coupon]', err);
     return NextResponse.json(
       { valid: false, error: 'Erro interno ao validar cupom.' },
-      { status: 500 }
+      { status: 500, headers }
     );
   }
 }
