@@ -87,12 +87,33 @@ export async function buscarClientePorTelefone(supabase: any, telefone: string |
   return null;
 }
 
+export interface UpsertClienteOptions {
+  /**
+   * true SOMENTE para fluxos internos autenticados (ex.: POST /api/clientes
+   * do admin): permite localizar por id/e-mail e sobrescrever campos.
+   * Default (false) = modo público seguro: ignora `input.id`, vincula
+   * cliente existente SÓ pelo telefone e nunca sobrescreve campo já
+   * preenchido — só cria cadastro novo ou preenche campos vazios.
+   * ATENÇÃO: chamador interno que edita cliente precisa passar
+   * `{ permitirAtualizacao: true }` explicitamente, senão a edição
+   * de campos preenchidos não persiste (comportamento intencional).
+   */
+  permitirAtualizacao?: boolean;
+}
+
+function campoVazio(valor: unknown): boolean {
+  return valor === null || valor === undefined || (typeof valor === 'string' && valor.trim() === '');
+}
+
 /**
  * CRM SISTEMA MÃE — Single Source of Truth
- * Garante que o cliente seja criado ou atualizado no Supabase (salon_customers)
- * sem duplicação de registros por telefone ou e-mail.
+ * Garante que o cliente exista no Supabase (salon_customers) sem duplicação.
+ * Ver UpsertClienteOptions: default é o modo público que NÃO sobrescreve
+ * cadastro existente (fase 3 — agendamento público não pode alterar
+ * nome/CPF/e-mail/endereço de cliente já cadastrado só sabendo o telefone).
  */
-export async function upsertClienteMae(input: ClienteInput) {
+export async function upsertClienteMae(input: ClienteInput, options: UpsertClienteOptions = {}) {
+  const permitirAtualizacao = options.permitirAtualizacao === true;
   const supabase = await getSupabaseServiceClient();
   const phoneClean = normalizarTelefone(input.telefone);
   const emailClean = input.email ? String(input.email).trim().toLowerCase() : null;
@@ -102,32 +123,67 @@ export async function upsertClienteMae(input: ClienteInput) {
     throw new Error('Nome e Telefone são obrigatórios no CRM.');
   }
 
-  // 1. Verificar se já existe pelo ID (se for UUID válido)
-  const isUUID = input.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.id);
   let clienteExistente: any = null;
 
-  if (isUUID) {
-    const { data } = await supabase
-      .from('salon_customers')
-      .select('*')
-      .eq('id', input.id)
-      .maybeSingle();
-    clienteExistente = data;
+  if (permitirAtualizacao) {
+    // Fluxo interno: id (UUID válido) tem prioridade.
+    const isUUID = input.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.id);
+    if (isUUID) {
+      const { data } = await supabase
+        .from('salon_customers')
+        .select('*')
+        .eq('id', input.id)
+        .maybeSingle();
+      clienteExistente = data;
+    }
   }
+  // Modo público: input.id é IGNORADO (veio do corpo da requisição).
 
-  // 2. Se não achou por ID, buscar por Telefone (identificador principal do Salão de forma resiliente)
+  // Telefone é o identificador principal do salão (busca resiliente).
   if (!clienteExistente && phoneClean.length >= 8) {
     clienteExistente = await buscarClientePorTelefone(supabase, phoneClean);
   }
 
-  // 3. Se não achou por telefone, buscar por E-mail (se fornecido)
-  if (!clienteExistente && emailClean) {
+  if (permitirAtualizacao && !clienteExistente && emailClean) {
+    // Só interno: no público, vincular por e-mail permitiria colar o
+    // agendamento (e dados) no cadastro de outra pessoa.
     const { data } = await supabase
       .from('salon_customers')
       .select('*')
       .eq('email', emailClean)
       .maybeSingle();
     clienteExistente = data;
+  }
+
+  if (clienteExistente && !permitirAtualizacao) {
+    // Modo público: só preenche campos VAZIOS, nunca substitui preenchidos
+    // (inclui name e phone — o telefone gravado fica como está).
+    const candidatos: Record<string, unknown> = {
+      name: nameClean,
+      codigo: input.codigo ?? null,
+      email: emailClean,
+      cpf: input.cpf ? String(input.cpf).trim() : null,
+      address: input.endereco ? String(input.endereco).trim() : null,
+      birth_date: input.nascimento || null,
+      notes: input.observacoes ? String(input.observacoes).trim() : null,
+    };
+    const patch: Record<string, unknown> = {};
+    for (const [campo, valor] of Object.entries(candidatos)) {
+      if (!campoVazio(valor) && campoVazio(clienteExistente[campo])) {
+        patch[campo] = valor;
+      }
+    }
+    if (Object.keys(patch).length === 0) {
+      return clienteExistente;
+    }
+    const { data, error } = await supabase
+      .from('salon_customers')
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq('id', clienteExistente.id)
+      .select('*')
+      .single();
+    if (error) throw error;
+    return data;
   }
 
   const payload: any = {
@@ -142,10 +198,8 @@ export async function upsertClienteMae(input: ClienteInput) {
     updated_at: new Date().toISOString(),
   };
 
-  let clienteFinal: any = null;
-
   if (clienteExistente) {
-    // Atualiza cliente existente sem duplicar
+    // Só chega aqui no modo interno (permitirAtualizacao).
     const { data, error } = await supabase
       .from('salon_customers')
       .update(payload)
@@ -154,22 +208,20 @@ export async function upsertClienteMae(input: ClienteInput) {
       .single();
 
     if (error) throw error;
-    clienteFinal = data;
-  } else {
-    // Insere novo cliente no sistema mãe
-    const { data, error } = await supabase
-      .from('salon_customers')
-      .insert({
-        ...payload,
-        created_at: new Date().toISOString(),
-      })
-      .select('*')
-      .single();
-
-    if (error) throw error;
-    clienteFinal = data;
+    return data;
   }
 
-  return clienteFinal;
+  // Novo cadastro (público ou interno).
+  const { data, error } = await supabase
+    .from('salon_customers')
+    .insert({
+      ...payload,
+      created_at: new Date().toISOString(),
+    })
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return data;
 }
 

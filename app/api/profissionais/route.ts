@@ -23,6 +23,44 @@ async function checkEditPermission(auth: any): Promise<boolean> {
   return false;
 }
 
+/**
+ * Quem recebe o PIN de estoque (stock_pin) de TODOS os profissionais
+ * (auditoria fase 3). A validação do PIN digitado é feita no cliente
+ * (validarSenhaProfissional, telas de estoque/loja), então quem opera
+ * essas telas precisa do PIN no navegador:
+ * - ADMIN / studio_admin: gerenciam profissionais e o estoque.
+ * - studio_secretaria: opera caixa/loja e valida o PIN do profissional.
+ * - Quem tem permissão de escrita em estoque, loja_produtos ou
+ *   profissionais (este último edita o PIN no formulário — sem recebê-lo,
+ *   salvar resetaria o PIN para o padrão).
+ * Os demais (profissional/auxiliar) recebem só o próprio PIN, nunca o
+ * dos colegas.
+ */
+function podeVerTodosOsPins(auth: any, profiles: any[] | null): boolean {
+  const role = auth.user?.role;
+  if (role === 'ADMIN' || role === 'studio_admin' || role === 'studio_secretaria') {
+    return true;
+  }
+  const meuProfile = (profiles || []).find((p: any) => p.id === auth.user?.id);
+  const perms = (meuProfile?.permissions || {}) as Record<string, unknown>;
+  const escrita = (v: unknown) => v === 'write' || v === 'Edição';
+  return escrita(perms.estoque) || escrita(perms.loja_produtos) || escrita(perms.profissionais);
+}
+
+/** Remove stock_pin (coluna e weekly_schedule._meta) de um profissional. */
+function removerPin(prof: any): any {
+  const { stock_pin: _omitido, ...resto } = prof;
+  if (resto.weekly_schedule && typeof resto.weekly_schedule === 'object') {
+    const sched = { ...resto.weekly_schedule };
+    if (sched._meta && typeof sched._meta === 'object') {
+      const { stock_pin: _metaOmitido, ...metaResto } = sched._meta;
+      sched._meta = metaResto;
+    }
+    resto.weekly_schedule = sched;
+  }
+  return resto;
+}
+
 export async function GET() {
   const auth = await requireStudioAuth();
   if (auth.error) return auth.error;
@@ -34,8 +72,8 @@ export async function GET() {
     ]);
 
     if (error) {
-      console.error('[api/profissionais] Erro ao buscar profissionais:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      console.error('[api/profissionais] Erro ao buscar profissionais:', error.message);
+      return NextResponse.json({ error: 'Erro ao buscar profissionais.' }, { status: 500 });
     }
 
     const profsList: any[] = [...(rawProfs || [])];
@@ -176,10 +214,22 @@ export async function GET() {
 
     enrichedProfs.sort((a: any, b: any) => String(a.name || '').localeCompare(String(b.name || '')));
 
-    return NextResponse.json(enrichedProfs);
+    // PIN de estoque só para quem usa (ver podeVerTodosOsPins); os
+    // demais recebem apenas o próprio PIN.
+    const verTodosOsPins = podeVerTodosOsPins(auth, profiles);
+    const resposta = verTodosOsPins
+      ? enrichedProfs
+      : enrichedProfs.map((prof: any) =>
+          prof.user_id && prof.user_id === auth.user!.id ? prof : removerPin(prof)
+        );
+
+    return NextResponse.json(resposta);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Erro interno';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error(
+      '[api/profissionais] Erro inesperado ao buscar profissionais:',
+      err instanceof Error ? err.message : 'erro desconhecido'
+    );
+    return NextResponse.json({ error: 'Erro interno ao buscar profissionais.' }, { status: 500 });
   }
 }
 
@@ -268,8 +318,8 @@ export async function POST(req: Request) {
       }
 
       if (error) {
-        console.error('[api/profissionais] Erro ao atualizar profissional:', error);
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        console.error('[api/profissionais] Erro ao atualizar profissional:', error.message);
+        return NextResponse.json({ error: 'Erro ao atualizar profissional.' }, { status: 500 });
       }
       return NextResponse.json({ success: true, profissional: data });
     } else {
@@ -293,15 +343,17 @@ export async function POST(req: Request) {
       }
 
       if (error) {
-        console.error('[api/profissionais] Erro ao criar profissional:', error);
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        console.error('[api/profissionais] Erro ao criar profissional:', error.message);
+        return NextResponse.json({ error: 'Erro ao criar profissional.' }, { status: 500 });
       }
       return NextResponse.json({ success: true, profissional: data });
     }
   } catch (err) {
-    console.error('[api/profissionais] Erro inesperado:', err);
-    const message = err instanceof Error ? err.message : 'Erro interno';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error(
+      '[api/profissionais] Erro inesperado:',
+      err instanceof Error ? err.message : 'erro desconhecido'
+    );
+    return NextResponse.json({ error: 'Erro interno ao salvar profissional.' }, { status: 500 });
   }
 }
 
@@ -337,14 +389,16 @@ export async function DELETE(req: Request) {
       .eq('id', id);
 
     if (error) {
-      console.error('[api/profissionais] Erro ao excluir profissional:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      console.error('[api/profissionais] Erro ao excluir profissional:', error.message);
+      return NextResponse.json({ error: 'Erro ao excluir profissional.' }, { status: 500 });
     }
 
     return NextResponse.json({ success: true });
   } catch (err) {
-    console.error('[api/profissionais] Erro inesperado ao excluir profissional:', err);
-    const message = err instanceof Error ? err.message : 'Erro interno';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error(
+      '[api/profissionais] Erro inesperado ao excluir profissional:',
+      err instanceof Error ? err.message : 'erro desconhecido'
+    );
+    return NextResponse.json({ error: 'Erro interno ao excluir profissional.' }, { status: 500 });
   }
 }

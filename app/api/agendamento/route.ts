@@ -4,17 +4,20 @@ import { getWhatsAppBookingUrl } from '@/lib/whatsapp';
 import { criarPixMercadoPagoServer as criarPixMercadoPago } from '@/lib/pagamentos-studio-server';
 import { gerarPixCopiaCola } from '@/lib/noivas';
 import { MOCK_SERVICOS, MOCK_PROFISSIONAIS } from '@/lib/mock-data';
+import { isOriginPermitida } from '@/lib/public-origin';
+import { rateLimitAll, getClientIp, getRateLimitHeaders } from '@/lib/rate-limit';
 
-function validateOrigin(req: Request): boolean {
-  const origin = req.headers.get('origin') || req.headers.get('referer') || '';
-  if (!origin) return true; // Requisição direta da aplicação
-  return (
-    origin.includes('localhost') ||
-    origin.includes('127.0.0.1') ||
-    origin.includes('agnaldogomes.com') ||
-    origin.includes('vercel.app')
-  );
-}
+/**
+ * Agendamento público (fase 3 — anti-spam/PII):
+ * - Origin por igualdade de host (sem Origin = 403; ver lib/public-origin).
+ * - Rate limit: 30/hora por IP (folga p/ CGNAT de operadora/Wi-Fi do salão)
+ *   e 5/hora por telefone. 429 genérico com headers.
+ * - `clienteId` do corpo é IGNORADO: vínculo só pelo telefone, sem
+ *   sobrescrever cadastro existente (lib/crm-sync, modo público default).
+ * - Captcha: nenhum provedor configurado no projeto (sem Turnstile/
+ *   hCaptcha/reCAPTCHA) e nenhuma dependência nova nesta fase —
+ *   PENDÊNCIA: avaliar Cloudflare Turnstile se o spam persistir.
+ */
 
 function sanitizeInput(input: string): string {
   return input.trim().slice(0, 500);
@@ -41,7 +44,7 @@ function validateEmail(email: string): string {
 }
 
 export async function POST(req: Request) {
-  if (!validateOrigin(req)) {
+  if (!isOriginPermitida(req)) {
     return NextResponse.json(
       { error: 'Origem não permitida' },
       { status: 403 }
@@ -61,7 +64,7 @@ export async function POST(req: Request) {
       email,
       cpf,
       endereco,
-      clienteId: existingClienteId 
+      // clienteId do corpo é ignorado de propósito (não confiar no cliente).
     } = body;
 
     if (!servicoId || !profissionalId || !data || !hora || !nome || !telefone) {
@@ -75,14 +78,26 @@ export async function POST(req: Request) {
     const telefoneLimpo = validatePhone(telefone);
     const emailSanitizado = email ? validateEmail(email) : null;
 
-    let clienteId = existingClienteId;
+    const limite = rateLimitAll([
+      { identifier: getClientIp(req), config: { maxRequests: 30, windowMs: 60 * 60_000, keyPrefix: 'agendamento:ip' } },
+      { identifier: telefoneLimpo, config: { maxRequests: 5, windowMs: 60 * 60_000, keyPrefix: 'agendamento:tel' } },
+    ]);
+    if (!limite.allowed) {
+      return NextResponse.json(
+        { error: 'Muitas tentativas de agendamento. Aguarde um pouco e tente de novo, ou chame o salão no WhatsApp.' },
+        { status: 429, headers: getRateLimitHeaders(limite) }
+      );
+    }
+
+    let clienteId: string | undefined;
 
     // 1. Garantir que o cliente existe no Sistema Mãe (sem duplicar)
     if (supabase && nomeSanitizado && telefoneLimpo) {
       try {
         const { upsertClienteMae } = await import('@/lib/crm-sync');
+        // Modo público (default): vincula pelo telefone sem sobrescrever
+        // nome/CPF/e-mail/endereço já cadastrados; só preenche vazios.
         const clienteSalvo = await upsertClienteMae({
-          id: clienteId,
           nome: nomeSanitizado,
           telefone: telefoneLimpo,
           email: emailSanitizado,
@@ -160,17 +175,8 @@ export async function POST(req: Request) {
           .gt('end_time', hora);       // appointment termina depois do nosso início
 
         if (!conflictError && conflitos && conflitos.length > 0) {
-          console.warn(`[API Agendamento] Conflito de horário detectado:`, conflitos);
           return NextResponse.json(
-            {
-              error: 'Horário indisponível',
-              message: `O profissional já possui ${conflitos.length} agendamento(s) neste horário.`,
-              conflitos: conflitos.map(c => ({
-                id: c.id,
-                horario: `${c.start_time} - ${c.end_time}`,
-                status: c.status,
-              })),
-            },
+            { error: 'Horário indisponível', message: 'Este horário já está ocupado. Escolha outro horário.' },
             { status: 409 }
           );
         }
@@ -195,16 +201,8 @@ export async function POST(req: Request) {
           });
 
           if (bloqueiosConflitantes.length > 0) {
-            console.warn(`[API Agendamento] Bloqueio de agenda detectado:`, bloqueiosConflitantes);
             return NextResponse.json(
-              {
-                error: 'Horário indisponível',
-                message: 'O profissional está com a agenda bloqueada neste horário.',
-                bloqueios: bloqueiosConflitantes.map(b => ({
-                  motivo: b.reason || 'Bloqueio de agenda',
-                  periodo: b.start_time ? `${b.start_time} - ${b.end_time}` : 'Dia inteiro',
-                })),
-              },
+              { error: 'Horário indisponível', message: 'O profissional está com a agenda bloqueada neste horário.' },
               { status: 409 }
             );
           }
@@ -359,11 +357,13 @@ export async function POST(req: Request) {
 
   } catch (error: any) {
     console.error('Erro na API de agendamento:', error);
-    const message = error.message || 'Erro ao processar agendamento';
-    const status = error.status || (message.includes('inválido') ? 400 : 500);
+    // Só mensagens de validação nossas vão para o cliente; erro interno
+    // (Supabase etc.) vira mensagem genérica, sem error.message cru.
+    const message = typeof error?.message === 'string' ? error.message : '';
+    const isValidacao = message.includes('inválido') || message.includes('inválida');
     return NextResponse.json(
-      { error: message },
-      { status }
+      { error: isValidacao ? message : 'Erro ao processar agendamento. Tente novamente.' },
+      { status: isValidacao ? 400 : 500 }
     );
   }
 }

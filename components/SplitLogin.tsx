@@ -195,45 +195,62 @@ export function SplitLogin({
 
     setIsSubmitting(true);
 
-    let emailToAuth = formData.identifier.trim();
+    const identifier = formData.identifier.trim();
+    // Usuário autenticado + dicas do servidor (login por nickname devolve
+    // papel/must_change_password da própria conta; e-mail nunca volta).
+    let authUser: any = null;
+    let roleHint: Role | null = null;
+    let mustChangeHint: boolean | null = null;
 
-    // Se o usuário digitou um apelido/nickname (sem @), resolve para o e-mail real da conta
-    if (!emailToAuth.includes('@')) {
+    if (!identifier.includes('@')) {
+      // Nickname: resolução e signIn acontecem no servidor
+      // (/api/auth/login-nickname grava os cookies de sessão). Antes o
+      // front recebia o e-mail da conta via resolve-identifier, o que
+      // permitia enumerar e-mails/nomes por nickname sem autenticação.
       try {
-        const res = await fetch('/api/auth/resolve-identifier', {
+        const res = await fetch('/api/auth/login-nickname', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ identifier: emailToAuth }),
+          body: JSON.stringify({ identifier, password: formData.password }),
         });
-        const resData = await res.json();
-        if (!res.ok || !resData.email) {
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData.success) {
           setIsSubmitting(false);
-          setErrors({ form: resData.error || 'Nickname não encontrado. Verifique o nome ou utilize seu e-mail.' });
+          setErrors({ form: resData.error || 'E-mail, nickname ou senha incorretos.' });
           return;
         }
-        emailToAuth = resData.email;
+        roleHint = (resData.role as Role | null) ?? null;
+        mustChangeHint = typeof resData.must_change_password === 'boolean'
+          ? resData.must_change_password
+          : null;
+        // Sessão veio em cookie: busca o usuário para o pós-login
+        // (papel, troca obrigatória de senha, sessão única).
+        const { data: userData } = await supabase.auth.getUser();
+        authUser = userData?.user ?? null;
       } catch (err: any) {
         setIsSubmitting(false);
         setErrors({ form: 'Erro ao conectar ao servidor para validar o nickname.' });
         return;
       }
+    } else {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: identifier,
+        password: formData.password,
+      });
+      if (error || !data.user) {
+        setIsSubmitting(false);
+        setErrors({ form: 'E-mail, nickname ou senha incorretos.' });
+        return;
+      }
+      authUser = data.user;
     }
-
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: emailToAuth,
-      password: formData.password,
-    });
 
     setIsSubmitting(false);
 
-    if (error) {
-      setErrors({ form: 'E-mail, nickname ou senha incorretos.' });
-      return;
-    }
     // Valida se a conta tem permissão para esta área (login dedicado), com
     // papel confiável/profiles. Desconhecido no client não nega: o proxy
     // decide no servidor (equipe antiga sem app_metadata não fica fora).
-    const role = await resolveLoginRole(data.user);
+    const role = (authUser ? await resolveLoginRole(authUser) : null) ?? roleHint;
     const roleDenied = role === null
       ? false
       : requiredRole
@@ -251,15 +268,20 @@ export function SplitLogin({
       return;
     }
 
-    if (data.session) {
-      // Registrar sessão única no Supabase (metadados do usuário) e no localStorage
-      const sessionId = crypto.randomUUID();
-      const { error: updateError } = await supabase.auth.updateUser({
-        data: { active_session_id: sessionId }
-      });
-      
-      if (!updateError) {
-        localStorage.setItem('ag_active_session', sessionId);
+    {
+      // Registrar sessão única no Supabase (metadados do usuário) e no localStorage.
+      // No login por nickname a sessão veio em cookie do servidor; se o
+      // getUser acima não a enxergou ainda, pula o registro e deixa o
+      // proxy decidir — o redirecionamento usa as dicas do servidor.
+      if (authUser) {
+        const sessionId = crypto.randomUUID();
+        const { error: updateError } = await supabase.auth.updateUser({
+          data: { active_session_id: sessionId }
+        });
+
+        if (!updateError) {
+          localStorage.setItem('ag_active_session', sessionId);
+        }
       }
       // Salvar o papel do usuário no localStorage para que a sidebar carregue sem piscar
       if (role) {
@@ -267,11 +289,14 @@ export function SplitLogin({
       }
       // Destino conforme o papel (secretaria/profissional/loja/academy têm
       // home própria); papel de exibição só escolhe a tela, o proxy barra.
-      const finalRedirectTo = resolvePostLoginDest(role ?? getUserRole(data.user), redirectTo);
+      const finalRedirectTo = resolvePostLoginDest(role ?? getUserRole(authUser), redirectTo);
 
-      localStorage.setItem('ag-sessao', JSON.stringify({ email: emailToAuth, sistema: finalRedirectTo, em: new Date().toISOString() }));
+      // Guarda o identificador digitado (e-mail ou nickname), nunca um
+      // e-mail resolvido no servidor.
+      localStorage.setItem('ag-sessao', JSON.stringify({ email: identifier, sistema: finalRedirectTo, em: new Date().toISOString() }));
       // Senha padrão: primeiro acesso define a própria senha, depois entra.
-      router.push(mustChangePassword(data.user) ? `/trocar-senha?next=${encodeURIComponent(finalRedirectTo)}` : finalRedirectTo);
+      const precisaTrocarSenha = authUser ? mustChangePassword(authUser) : mustChangeHint === true;
+      router.push(precisaTrocarSenha ? `/trocar-senha?next=${encodeURIComponent(finalRedirectTo)}` : finalRedirectTo);
     }
   };
 

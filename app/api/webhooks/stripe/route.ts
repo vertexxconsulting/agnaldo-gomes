@@ -28,6 +28,31 @@ import {
  *   `stripe_webhook_events` APÓS o processamento com sucesso; erro
  *   retorna 500 para o Stripe reenviar (reprocessamento é idempotente).
  */
+/**
+ * Máscara de PII para logs (auditoria fase 3): e-mail vira a***@dominio
+ * e sequências longas de dígitos (telefone/documento) viram ***1234.
+ * Mensagens de erro do Supabase/Stripe podem embutir e-mail do aluno,
+ * então todo log de erro passa por aqui — nunca o objeto cru.
+ */
+function mascararPii(texto: string): string {
+  return texto
+    .replace(/[\w.+-]+@([\w-]+\.[\w.-]+)/g, (m, dominio) => `${m[0]}***@${dominio}`)
+    .replace(/\+?\d[\d\s().-]{8,}\d/g, (m) => {
+      const digitos = m.replace(/\D/g, '');
+      return digitos.length >= 10 ? `***${digitos.slice(-4)}` : m;
+    });
+}
+
+function erroMascarado(err: unknown): string {
+  const msg =
+    err instanceof Error
+      ? err.message
+      : typeof (err as { message?: unknown })?.message === 'string'
+        ? String((err as { message: string }).message)
+        : 'erro desconhecido';
+  return mascararPii(msg);
+}
+
 export async function POST(req: NextRequest) {
   const body = await req.text();
   const signature = req.headers.get('stripe-signature');
@@ -77,7 +102,7 @@ export async function POST(req: NextRequest) {
     .eq('id', event.id)
     .maybeSingle();
   if (processedError) {
-    console.error('[stripe-webhook] Erro ao consultar idempotência:', processedError);
+    console.error('[stripe-webhook] Erro ao consultar idempotência:', erroMascarado(processedError));
     return NextResponse.json({ error: 'Erro interno' }, { status: 500 });
   }
   if (processedEvent) {
@@ -103,7 +128,7 @@ export async function POST(req: NextRequest) {
     }
   } catch (err) {
     // NÃO registra o evento: o Stripe reenvia e reprocessamos.
-    console.error(`[stripe-webhook] Erro ao processar ${event.type} (${event.id}):`, err);
+    console.error(`[stripe-webhook] Erro ao processar ${event.type} (${event.id}):`, erroMascarado(err));
     return NextResponse.json({ error: 'Erro ao processar evento' }, { status: 500 });
   }
 
@@ -112,7 +137,7 @@ export async function POST(req: NextRequest) {
     .insert({ id: event.id, type: event.type, created_at: new Date().toISOString() });
   if (insertError && insertError.code !== '23505') {
     // Processado mas não registrado: 500 força reenvio idempotente.
-    console.error('[stripe-webhook] Erro ao registrar evento processado:', insertError);
+    console.error('[stripe-webhook] Erro ao registrar evento processado:', erroMascarado(insertError));
     return NextResponse.json({ error: 'Erro ao registrar evento' }, { status: 500 });
   }
 
@@ -271,7 +296,7 @@ async function createStudentAccount(supabase: any, email: string, nome: string):
   });
   if (error || !newUser?.user) {
     // Conta pode existir no Auth sem profile: tenta localizar.
-    console.error('[stripe-webhook] Erro ao criar aluno:', error?.message);
+    console.error('[stripe-webhook] Erro ao criar aluno:', erroMascarado(error));
     const { data: usersList } = await supabase.auth.admin.listUsers({ page: 1, perPage: 1000 });
     const found = usersList?.users?.find(
       (u: any) => (u.email || '').toLowerCase().trim() === email
@@ -297,7 +322,7 @@ async function createStudentAccount(supabase: any, email: string, nome: string):
       redirectTo: `${siteUrl}/atualizar-senha`,
     });
   } catch (err) {
-    console.warn('[stripe-webhook] Falha ao disparar e-mail de definição de senha:', err);
+    console.warn('[stripe-webhook] Falha ao disparar e-mail de definição de senha:', erroMascarado(err));
   }
 
   return newUser.user.id;

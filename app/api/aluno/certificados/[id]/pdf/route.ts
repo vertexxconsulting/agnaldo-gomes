@@ -17,6 +17,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         certificate_number,
         verification_hash,
         issued_at,
+        status,
         user_id,
         profiles ( full_name ),
         courses ( title, certificate_bg_url )
@@ -28,9 +29,23 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       return NextResponse.json({ error: 'Certificado não encontrado' }, { status: 404 });
     }
 
-    // Apenas o dono ou um admin pode baixar (se fosse admin, usaria auth bypass, mas aqui é auth de aluno. Entao verifica o ID)
-    // Para simplificar, como usamos requireStudentAuth, o supabase Client está atrelado ao Auth do usuário (RLS resolve isso).
-    // O RLS (Users view own certificates) já garante que só o dono consegue fazer esse SELECT.
+    // Dono ou admin, conferido explicitamente no código (auditoria
+    // fase 3) — sem confiar só no RLS. requireAlunoAuth já restringe a
+    // STUDENT/academy_admin/studio_admin (+ ADMIN global).
+    const role = auth.user?.role;
+    const isAdmin = role === 'ADMIN' || role === 'academy_admin' || role === 'studio_admin';
+    if (!isAdmin && cert.user_id !== auth.user?.id) {
+      // 404 (não 403) para não confirmar a existência de certificado alheio.
+      return NextResponse.json({ error: 'Certificado não encontrado' }, { status: 404 });
+    }
+
+    // Certificado revogado (ou em qualquer status que não 'issued') não baixa.
+    if (cert.status !== 'issued') {
+      return NextResponse.json(
+        { error: 'Este certificado não está válido para download.' },
+        { status: 410 }
+      );
+    }
 
     if (!cert.courses?.certificate_bg_url) {
       // Retorna uma página de erro simpática ou texto
@@ -151,7 +166,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     });
 
   } catch (err) {
-    console.error('[api/aluno/certificados/pdf] Erro ao gerar PDF:', err);
+    console.error(
+      '[api/aluno/certificados/pdf] Erro ao gerar PDF:',
+      err instanceof Error ? err.message : 'erro desconhecido'
+    );
     return new NextResponse('Erro interno ao gerar certificado', { status: 500 });
   }
 }

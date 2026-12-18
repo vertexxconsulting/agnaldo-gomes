@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Plus, Edit, Trash2, Search, Clock, User2, CheckCircle2, Calendar, ChevronDown, Lock } from 'lucide-react';
+import { Plus, Edit, Trash2, Search, Clock, User2, CheckCircle2, Calendar, ChevronDown, Lock, Eye, EyeOff } from 'lucide-react';
 import Image from 'next/image';
 
 import { toast } from 'sonner';
@@ -56,7 +56,9 @@ function getCategoriaLabel(prof: Profissional): string {
 }
 
 export default function ProfissionaisPage() {
-  const { isReadOnly } = useModulePermission('profissionais');
+  const { isReadOnly, isSuperAdmin } = useModulePermission('profissionais');
+  // PIN de estoque mascarado no card; revelar é só para admin (fase 3).
+  const [pinsVisiveis, setPinsVisiveis] = useState<Set<string>>(new Set());
   const [profissionais, setProfissionais] = useState<Profissional[]>([]);
   const [servicosCache, setServicosCache] = useState<Servico[]>([]);
   const [profServCache, setProfServCache] = useState<ProfissionalServico[]>([]);
@@ -492,9 +494,10 @@ export default function ProfissionaisPage() {
                     <Lock size={12} className="text-gold" /> Senha / PIN Estoque *
                   </label>
                   <div className="relative">
-                    <input 
-                      name="stock_pin" 
-                      type="text" 
+                    <input
+                      name="stock_pin"
+                      type="password"
+                      autoComplete="off" 
                       defaultValue={editando?.stock_pin ?? '1234'} 
                       required
                       placeholder="Ex: 1234" 
@@ -845,7 +848,32 @@ export default function ProfissionaisPage() {
                       <span className="flex items-center gap-1"><Calendar size={12} /> {stats.totalServicos} serviços</span>
                       <span className="flex items-center gap-1" title="Valor total de serviços executados"><CheckCircle2 size={12} className="text-emerald-700" /> R$ {stats.totalValor.toFixed(2)}</span>
                       <span className="flex items-center gap-1 text-gold-dim font-bold" title="PIN individual para autorizar entradas e baixas de estoque">
-                        <Lock size={12} className="text-gold-dim" /> PIN Estoque: <span className="font-mono bg-gold/15 px-1.5 py-0.5 rounded text-gold-dim">{prof.stock_pin || '1234'}</span>
+                        <Lock size={12} className="text-gold-dim" /> PIN Estoque:{' '}
+                        <span className="font-mono bg-gold/15 px-1.5 py-0.5 rounded text-gold-dim">
+                          {prof.stock_pin
+                            ? pinsVisiveis.has(prof.id)
+                              ? prof.stock_pin
+                              : '••••'
+                            : 'não definido'}
+                        </span>
+                        {isSuperAdmin && prof.stock_pin && (
+                          <button
+                            type="button"
+                            aria-label={pinsVisiveis.has(prof.id) ? 'Ocultar PIN' : 'Mostrar PIN'}
+                            title={pinsVisiveis.has(prof.id) ? 'Ocultar PIN' : 'Mostrar PIN'}
+                            className="p-0.5 rounded hover:bg-gold/15 text-gold-dim"
+                            onClick={() =>
+                              setPinsVisiveis((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(prof.id)) next.delete(prof.id);
+                                else next.add(prof.id);
+                                return next;
+                              })
+                            }
+                          >
+                            {pinsVisiveis.has(prof.id) ? <EyeOff size={13} /> : <Eye size={13} />}
+                          </button>
+                        )}
                       </span>
                     </div>
 
