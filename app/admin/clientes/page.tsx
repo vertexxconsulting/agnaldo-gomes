@@ -2,6 +2,7 @@
 
 import { hojeBRT } from '@/lib/data-brt';
 import { useState, useEffect, useRef } from 'react';
+import { toast } from 'sonner';
 import { Search, UserPlus, Edit, Trash2, FileText, ChevronDown, ChevronUp, History, X, MapPin, Sparkles, Plus } from 'lucide-react';
 import { CardGlass } from '@/components/CardGlass';
 import { Button } from '@/components/Button';
@@ -239,7 +240,7 @@ export default function ClienteModule() {
   const salvar = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (isReadOnly) {
-      alert('Ação bloqueada: seu usuário possui permissão apenas de leitura.');
+      toast.error('Ação bloqueada: seu usuário possui permissão apenas de leitura.');
       return;
     }
     const form = new FormData(e.currentTarget);
@@ -306,15 +307,17 @@ export default function ClienteModule() {
       setShowForm(false);
     } catch (err: any) {
       console.error('Erro ao salvar cliente:', err);
-      alert(`Erro ao salvar no banco: ${err.message}`);
+      toast.error(`Erro ao salvar no banco: ${err.message}`);
     }
   };
 
   const excluir = async (id: string) => {
     if (isReadOnly) {
-      alert('Ação bloqueada: seu usuário possui permissão apenas de leitura.');
+      toast.error('Ação bloqueada: seu usuário possui permissão apenas de leitura.');
       return;
     }
+    // confirm() mantido de propósito: não há modal de confirmação reutilizável no projeto
+    // e a ação é destrutiva/irreversível — migrar quando existir um ConfirmDialog padrão.
     if (!confirm("Tem certeza que deseja excluir este cliente?")) return;
     try {
       const res = await fetch(`/api/clientes?id=${id}`, { method: 'DELETE' });
@@ -325,7 +328,7 @@ export default function ClienteModule() {
       setClientes(prev => prev.filter(c => c.id !== id));
     } catch (err: any) {
       console.error('Erro ao excluir cliente:', err);
-      alert(`Erro ao excluir no banco: ${err.message}`);
+      toast.error(`Erro ao excluir no banco: ${err.message}`);
     }
   };
 
@@ -371,10 +374,10 @@ export default function ClienteModule() {
         setNovoPacoteObs('');
         setShowPacoteForm(null);
       } else {
-        alert('Erro ao salvar pacote.');
+        toast.error('Erro ao salvar pacote.');
       }
     } catch (err: any) {
-      alert('Erro ao salvar pacote: ' + err.message);
+      toast.error('Erro ao salvar pacote: ' + err.message);
     } finally {
       setSalvandoPacote(false);
     }

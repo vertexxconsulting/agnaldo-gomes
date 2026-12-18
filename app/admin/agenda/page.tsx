@@ -619,7 +619,7 @@ function AgendaContent() {
     const nome = novoClienteNome.trim();
     const telefone = novoClienteTelefone.trim();
     if (!nome || !telefone) {
-      alert('Nome e Telefone são obrigatórios.');
+      toast.warning('Nome e Telefone são obrigatórios.');
       return;
     }
 
@@ -660,7 +660,7 @@ function AgendaContent() {
       setClienteDropdownAberto(false);
     } catch (err: any) {
       console.error('Erro ao cadastrar cliente rápido:', err);
-      alert(`Erro ao cadastrar cliente: ${err.message}`);
+      toast.error(`Erro ao cadastrar cliente: ${err.message}`);
     } finally {
       setSalvandoNovoCliente(false);
     }
@@ -1273,12 +1273,12 @@ function AgendaContent() {
 
   const handleRegistrarInsumoTempoReal = async () => {
     if (!liveInsumoAppt || !liveInsumoProdId || !liveInsumoQtd) {
-      alert('Selecione o produto e informe a quantidade em gramas/ml.');
+      toast.warning('Selecione o produto e informe a quantidade em gramas/ml.');
       return;
     }
     const qtdNum = parseFloat(liveInsumoQtd);
     if (isNaN(qtdNum) || qtdNum <= 0) {
-      alert('Informe uma quantidade válida maior que zero.');
+      toast.warning('Informe uma quantidade válida maior que zero.');
       return;
     }
 
@@ -1358,7 +1358,7 @@ function AgendaContent() {
           setLiveInsumoProdId('');
           setLiveInsumoQtd('');
         } else {
-          alert('Erro ao atualizar insumo: ' + (res.error || 'Tente novamente'));
+          toast.error('Erro ao atualizar insumo: ' + (res.error || 'Tente novamente'));
         }
       } else {
         // Modo Novo Insumo
@@ -1389,11 +1389,11 @@ function AgendaContent() {
           setLiveInsumoProdId('');
           setLiveInsumoQtd('');
         } else {
-          alert('Erro ao registrar aplicação: ' + (res.error || 'Tente novamente'));
+          toast.error('Erro ao registrar aplicação: ' + (res.error || 'Tente novamente'));
         }
       }
     } catch (err: any) {
-      alert('Erro ao registrar aplicação: ' + (err?.message || 'Erro inesperado'));
+      toast.error('Erro ao registrar aplicação: ' + (err?.message || 'Erro inesperado'));
     } finally {
       setLiveInsumoLoading(false);
     }
@@ -1404,6 +1404,8 @@ function AgendaContent() {
     const item = liveInsumoAppt.insumos_detalhes?.[index];
     if (!item) return;
 
+    // confirm() mantido de propósito: não há modal de confirmação reutilizável no projeto
+    // e a ação é destrutiva/irreversível — migrar quando existir um ConfirmDialog padrão.
     if (!confirm(`Deseja remover "${item.name} (${item.qty_used}${item.unit})" e estornar ao estoque?`)) {
       return;
     }
@@ -1439,10 +1441,10 @@ function AgendaContent() {
           setLiveInsumoQtd('');
         }
       } else {
-        alert('Erro ao estornar insumo: ' + (res.error || 'Tente novamente'));
+        toast.error('Erro ao estornar insumo: ' + (res.error || 'Tente novamente'));
       }
     } catch (err: any) {
-      alert('Erro ao estornar insumo: ' + (err?.message || 'Erro inesperado'));
+      toast.error('Erro ao estornar insumo: ' + (err?.message || 'Erro inesperado'));
     } finally {
       setLiveInsumoLoading(false);
     }
@@ -1739,7 +1741,7 @@ function AgendaContent() {
 
   const removerProcedimentoComanda = (procId: string) => {
     if (checkoutProcedimentos.length <= 1) {
-      alert('A comanda deve conter pelo menos 1 procedimento.');
+      toast.warning('A comanda deve conter pelo menos 1 procedimento.');
       return;
     }
     setCheckoutProcedimentos(prev => prev.filter(p => p.id !== procId));
@@ -1793,12 +1795,12 @@ function AgendaContent() {
 
   const adicionarInsumoPorGrama = () => {
     if (!insumoNovoProdutoId) {
-      alert('Selecione um produto do estoque para lançar na etapa.');
+      toast.warning('Selecione um produto do estoque para lançar na etapa.');
       return;
     }
     const qty = parseFloat(insumoNovoQtdG);
     if (isNaN(qty) || qty <= 0) {
-      alert('Informe uma quantidade válida em gramas (g) ou ml.');
+      toast.warning('Informe uma quantidade válida em gramas (g) ou ml.');
       return;
     }
     const prod = estoque.find(p => p.id === insumoNovoProdutoId);
@@ -1982,7 +1984,7 @@ function AgendaContent() {
     if (isRestrictedProfissional && meuProfissional) {
       const isMine = appt.profissional_id === meuProfissional.id || (Array.isArray(appt.auxiliares_ids) && appt.auxiliares_ids.includes(meuProfissional.id));
       if (!isMine) {
-        alert('Você só possui permissão para editar agendamentos da sua própria agenda.');
+        toast.error('Você só possui permissão para editar agendamentos da sua própria agenda.');
         return;
       }
     }
@@ -2045,12 +2047,12 @@ function AgendaContent() {
       return;
     }
     if (!formData.cliente_id) {
-      alert('Por favor, busque e selecione um cliente para o agendamento.');
+      toast.warning('Por favor, busque e selecione um cliente para o agendamento.');
       return;
     }
     const profIdFinal = (isRestrictedProfissional && meuProfissional) ? meuProfissional.id : formData.profissional_id;
     if (!profIdFinal || !formData.servico_id || !formData.data || !formData.hora_inicio) {
-      alert('Preencha todos os campos obrigatórios (Profissional, Serviço, Data e Horário).');
+      toast.warning('Preencha todos os campos obrigatórios (Profissional, Serviço, Data e Horário).');
       return;
     }
 
@@ -2133,14 +2135,14 @@ function AgendaContent() {
         setClienteDropdownAberto(false);
         setCadastrandoNovoCliente(false);
         if (resData.futuros_atualizados && resData.futuros_atualizados > 0) {
-          alert(`Agendamento atualizado com sucesso!\nO serviço foi replicado para ${resData.futuros_atualizados} agendamento(s) futuro(s) deste cliente.`);
+          toast.success('Agendamento atualizado com sucesso!', { description: `O serviço foi replicado para ${resData.futuros_atualizados} agendamento(s) futuro(s) deste cliente.` });
         } else {
-          alert('Agendamento atualizado com sucesso!');
+          toast.success('Agendamento atualizado com sucesso!');
         }
         return;
       } catch (err: any) {
         console.error('Erro ao atualizar agendamento:', err);
-        alert(`Erro ao atualizar no banco: ${err.message}`);
+        toast.error(`Erro ao atualizar no banco: ${err.message}`);
         return;
       }
     }
@@ -2217,7 +2219,7 @@ function AgendaContent() {
       setCadastrandoNovoCliente(false);
     } catch (err: any) {
       console.error('Erro ao salvar agendamento:', err);
-      alert(`Erro ao salvar no banco: ${err.message}`);
+      toast.error(`Erro ao salvar no banco: ${err.message}`);
     }
   };
 
@@ -4863,7 +4865,7 @@ function AgendaContent() {
 
                               fecharCheckout();
                               fetchAgendamentos().then(setAgendamentos);
-                              alert(`Comanda Fechada com Sucesso!\n\nCliente liberada no caixa da recepção.\nCliente: ${nomeCliente}\nTotal Cobrado: ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(totalCobradoClienteFinal)}\n\nO atendimento foi enviado para a Gestora do Studio fechar e auditar o financeiro na aba "Financeiro e Caixa".`);
+                              toast.success('Comanda fechada com sucesso!', { description: `Cliente ${nomeCliente} liberada no caixa da recepção. Total cobrado: ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(totalCobradoClienteFinal)}. O atendimento foi enviado para a Gestora do Studio fechar e auditar o financeiro na aba "Financeiro e Caixa".`, duration: 8000 });
                             }}>
                             <CheckCircle2 size={16} className="inline mr-1.5 shrink-0" />
                             Liberar Cliente (Enviar p/ Gestão)
