@@ -6,6 +6,9 @@ import { ShoppingBag, Search, Menu, X, User } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useCartStore } from '@/store/cartStore';
+import { supabase } from '@/lib/supabase';
+import { mapDbProductToShopProduct, slugifyShopCategory } from '@/lib/shop-utils';
+import type { ShopProduct } from '@/lib/shop-mock';
 
 export default function ShopLayout({ children }: { children: React.ReactNode }) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -14,6 +17,10 @@ export default function ShopLayout({ children }: { children: React.ReactNode }) 
   const itemCount = useCartStore((state) => state.getItemCount());
 
   const [settings, setSettings] = useState<any>(null);
+  // Categorias reais da vitrine: só entra categoria com produto ativo em
+  // estoque (ou afiliado). Categoria vazia não aparece no menu (fase 6).
+  const [categorias, setCategorias] = useState<{ nome: string; slug: string }[]>([]);
+  const [temDestaques, setTemDestaques] = useState(false);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -24,6 +31,20 @@ export default function ShopLayout({ children }: { children: React.ReactNode }) 
         if (!data.error) setSettings(data);
       })
       .catch(console.error);
+    supabase
+      .from('products')
+      .select('*, salon_inventory(id, name, stock_qty, image_url)')
+      .eq('active', true)
+      .then(({ data, error }: { data: Record<string, unknown>[] | null; error: unknown }) => {
+        if (error || !data) return;
+        const produtos = data
+          .map((row) => mapDbProductToShopProduct(row))
+          .filter((prod: ShopProduct) => prod.type === 'AFFILIATE_ML' || (prod.stock_quantity ?? 0) > 0);
+        const nomes: string[] = [...new Set(produtos.map((prod: ShopProduct) => String(prod.category || '')).filter(Boolean))];
+        setCategorias(nomes.map((nome) => ({ nome, slug: slugifyShopCategory(nome) })));
+        setTemDestaques(produtos.some((prod: ShopProduct) => prod.featured));
+      })
+      .catch(() => {});
   }, []);
 
   return (
@@ -59,14 +80,20 @@ export default function ShopLayout({ children }: { children: React.ReactNode }) 
           </div>
 
           {/* Logo (Esquerda) */}
-          <Link href="/loja" className="flex-shrink-0 flex items-center justify-center lg:justify-start">
-             <Image 
-               src="/opt/logo-hero.webp" 
-               alt="Agnaldo Gomes Logo" 
-               width={100} 
-               height={100} 
-               className="object-contain" 
-             />
+          <Link href="/loja" aria-label="Agnaldo Gomes Store" className="flex-shrink-0 flex items-center justify-center lg:justify-start">
+             {/* logo-hero.webp é 500x500 mas a arte ocupa só 287x182 no centro;
+                 a janela abaixo recorta o branco longo e fixa a altura do header. */}
+             <span className="relative block h-11 w-[70px] md:h-12 md:w-[76px] overflow-hidden">
+               <Image
+                 src="/opt/logo-hero.webp"
+                 alt="Agnaldo Gomes Logo"
+                 width={500}
+                 height={500}
+                 priority
+                 sizes="76px"
+                 className="absolute max-w-none w-[174%] h-auto left-[-37%] top-[-87%]"
+               />
+             </span>
           </Link>
 
           {/* Centro: Barra de Busca Expandida */}
@@ -121,21 +148,24 @@ export default function ShopLayout({ children }: { children: React.ReactNode }) 
           </div>
         </div>
 
-        {/* Categorias Desktop - Estilo Salles (Fundo Bege) */}
+        {/* Categorias Desktop: só as que têm produto na vitrine */}
+        {(categorias.length > 0 || temDestaques) && (
         <nav className="hidden lg:flex items-center justify-between h-14 bg-[#F4F1EA] border-t border-[#E5E0D8] text-[12px] font-medium text-slate-700 container mx-auto px-4 md:px-6">
           <div className="flex items-center gap-8">
-            <Link href="/loja/categoria/kits-promocionais" className="hover:text-amber-600 transition-colors flex items-center gap-1">Kits Promocionais <span className="text-[9px] opacity-50">▼</span></Link>
-            <Link href="/loja/categoria/tratamento" className="hover:text-amber-600 transition-colors flex items-center gap-1">Tratamento <span className="text-[9px] opacity-50">▼</span></Link>
-            <Link href="/loja/categoria/finalizadores" className="hover:text-amber-600 transition-colors flex items-center gap-1">Finalizadores <span className="text-[9px] opacity-50">▼</span></Link>
-            <Link href="/loja/categoria/barbearia" className="hover:text-amber-600 transition-colors flex items-center gap-1">Barbearia <span className="text-[9px] opacity-50">▼</span></Link>
-            <Link href="/loja/categoria/acessorios" className="hover:text-amber-600 transition-colors flex items-center gap-1">Acessórios <span className="text-[9px] opacity-50">▼</span></Link>
+            {categorias.map((cat) => (
+              <Link key={cat.slug} href={`/loja/categoria/${cat.slug}`} className="hover:text-amber-600 transition-colors flex items-center gap-1">
+                {cat.nome} <span className="text-[9px] opacity-50">▼</span>
+              </Link>
+            ))}
           </div>
-          
-          {/* Botão Destaque Substituindo o Verde da Salles */}
-          <Link href="/loja/categoria/recomendacoes" className="bg-[#1A1A1A] text-white px-6 py-2.5 rounded-sm flex items-center gap-2 hover:bg-slate-800 transition-colors font-bold text-xs uppercase tracking-wider">
-            Recomendações <span className="text-[9px] opacity-50">▼</span>
-          </Link>
+
+          {temDestaques && (
+            <Link href="/loja/categoria/recomendacoes" className="bg-[#1A1A1A] text-white px-6 py-2.5 rounded-sm flex items-center gap-2 hover:bg-slate-800 transition-colors font-bold text-xs uppercase tracking-wider">
+              Recomendações <span className="text-[9px] opacity-50">▼</span>
+            </Link>
+          )}
         </nav>
+        )}
       </header>
 
       {/* Mobile Menu */}
@@ -163,12 +193,17 @@ export default function ShopLayout({ children }: { children: React.ReactNode }) 
                   <Link href="/academy" onClick={() => setIsMenuOpen(false)} className="text-slate-900 font-bold hover:text-amber-600 transition-colors">Academy (Cursos)</Link>
                   <Link href="/agendamento" onClick={() => setIsMenuOpen(false)} className="text-amber-600 font-bold hover:text-amber-700 transition-colors">Agendar Horário</Link>
                 </div>
-                <span className="text-xs font-semibold uppercase text-slate-500 mt-1">Categorias da Loja</span>
-                <Link href="/loja/categoria/mais-vendidos" onClick={() => setIsMenuOpen(false)}>Mais Vendidos</Link>
-                <Link href="/loja/categoria/kits-promocionais" onClick={() => setIsMenuOpen(false)}>Kits Promocionais</Link>
-                <Link href="/loja/categoria/tratamento" onClick={() => setIsMenuOpen(false)}>Tratamento</Link>
-                <Link href="/loja/categoria/finalizadores" onClick={() => setIsMenuOpen(false)}>Finalizadores</Link>
-                <Link href="/loja/categoria/recomendacoes" onClick={() => setIsMenuOpen(false)} className="text-amber-600 font-bold">Recomendações</Link>
+                {categorias.length > 0 && (
+                  <>
+                    <span className="text-xs font-semibold uppercase text-slate-500 mt-1">Categorias da Loja</span>
+                    {categorias.map((cat) => (
+                      <Link key={cat.slug} href={`/loja/categoria/${cat.slug}`} onClick={() => setIsMenuOpen(false)}>{cat.nome}</Link>
+                    ))}
+                    {temDestaques && (
+                      <Link href="/loja/categoria/recomendacoes" onClick={() => setIsMenuOpen(false)} className="text-amber-600 font-bold">Recomendações</Link>
+                    )}
+                  </>
+                )}
               </div>
             </motion.div>
           </div>
@@ -185,11 +220,12 @@ export default function ShopLayout({ children }: { children: React.ReactNode }) 
         <div className="container mx-auto px-4 md:px-6 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
           <div className="col-span-1 sm:col-span-2">
              <div className="flex items-center gap-3 mb-3">
-                <Image 
-                  src="/logo.png" 
-                  alt="Agnaldo Gomes Logo" 
-                  width={140} 
-                  height={50} 
+                <Image
+                  src="/logo.png"
+                  alt="Agnaldo Gomes Logo"
+                  width={164}
+                  height={40}
+                  sizes="164px"
                   className="object-contain h-10 w-auto"
                 />
              </div>

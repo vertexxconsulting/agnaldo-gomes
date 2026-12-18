@@ -1,7 +1,11 @@
 /**
  * CRON diário: feedback pós-atendimento.
- * Busca agendamentos CONCLUÍDOS (COMPLETED ou CONFIRMED) de ontem e anteontem
+ * Busca agendamentos CONCLUÍDOS (só COMPLETED — fase 6: CONFIRMED é quem
+ * só confirmou presença, não foi atendido) de ontem e anteontem
  * e envia mensagem pedindo avaliação do procedimento.
+ * Dedup POR AGENDAMENTO (feedback:<agendamento_id>): 2º atendimento do
+ * mesmo dia também recebe o seu, e o mesmo agendamento não recebe de novo
+ * no dia seguinte (janela ontem/anteontem se sobrepõe).
  *
  * TRAVA DE SEGURANÇA:
  * - Se chamado sem ?execute=true, opera em modo PREVIEW (apenas lista, NUNCA dispara).
@@ -19,6 +23,11 @@ import {
   getMarketingConfig, getDisparosHoje, registrarDisparoHoje,
   aguardarJanelaSeguraAntesDoDisparo, horaAtualBRT, tentarObterLockDisparo, liberarLockDisparo,
 } from '@/lib/marketing-control';
+import {
+  getConfigFase6, dentroJanelaEnvio, carregarOptOuts, clienteOptOut,
+  carregarHistoricoMarketing, desdeHistorico, reservarDisparo,
+  concluirDisparo, comRodapeOptOut,
+} from '@/lib/cron-mensagens';
 
 // Estende o timeout da função serverless para até 300 segundos (plano Pro do Vercel)
 export const maxDuration = 300;
@@ -42,6 +51,12 @@ export async function GET(req: Request) {
     const supabase = await getSupabaseServiceClient();
     const config = await getMarketingConfig();
     const disparosHoje = await getDisparosHoje(hoje);
+    // Legado pré-migration: feedback enviado ontem está no log de ontem;
+    // sem checar, o agendamento de anteontem receberia de novo hoje.
+    const disparosOntem = await getDisparosHoje(ontem);
+    const cfgFase6 = await getConfigFase6();
+    const optOuts = await carregarOptOuts();
+    const historico = await carregarHistoricoMarketing(desdeHistorico(hoje, cfgFase6));
 
     const selectAg = `
       id, date, start_time,
@@ -54,7 +69,7 @@ export async function GET(req: Request) {
       .from('salon_appointments')
       .select(selectAg)
       .in('date', [ontem, anteontem])
-      .in('status', ['COMPLETED', 'CONFIRMED'])
+      .eq('status', 'COMPLETED')
       .order('date', { ascending: false });
 
     if (error) throw error;
@@ -99,35 +114,42 @@ export async function GET(req: Request) {
       return false;
     };
 
-    // DEDUPLICAÇÃO POR CLIENTE: Garante que cada cliente receba NO MÁXIMO 1 pedido de feedback
-    const agendamentoMaisRecentePorCliente = new Map<string, AgendamentoJoin>();
-    for (const a of (concluidos ?? []) as unknown as AgendamentoJoin[]) {
-      if (!agendamentoElegivel(a)) continue;
-      const cliente = getCliente(a);
-      const chaveCliente = cliente?.id || cliente?.phone || a.id;
-      if (!agendamentoMaisRecentePorCliente.has(chaveCliente)) {
-        agendamentoMaisRecentePorCliente.set(chaveCliente, a);
-      }
-    }
-
-    const listaUnica = Array.from(agendamentoMaisRecentePorCliente.values());
+    // SEM dedup por cliente (fase 6): cada agendamento concluído gera o
+    // seu feedback — o 2º atendimento do dia não fica escondido. A
+    // anti-duplicação é por agendamento, na chave/reserva abaixo.
+    const listaUnica = ((concluidos ?? []) as unknown as AgendamentoJoin[])
+      .filter(agendamentoElegivel);
 
     const itens = await Promise.all(listaUnica.map(async (a) => {
       const cliente = getCliente(a);
       const servico = getServico(a);
       const nomeProcedimento = servico?.name ?? 'seu atendimento';
       const telefone = normalizarTelefone(cliente?.phone ?? '');
-      const msg = await msgFeedback({
+      const msg = comRodapeOptOut(await msgFeedback({
         nome: cliente?.name ?? '',
         servico: nomeProcedimento,
-      });
-      const chaveUnica = `feedback:${cliente?.id || a.id}`;
-      const jaEnviado = disparosHoje.has(chaveUnica);
+      }));
+      const chaveUnica = `feedback:${a.id}`;
+      const chaveLegada = `feedback:${cliente?.id || a.id}`;
+      const jaEnviado =
+        historico.chaves.has(chaveUnica) ||
+        disparosHoje.has(chaveUnica) ||
+        // Transição pré-migration: chave legada por cliente nos logs de
+        // hoje/ontem indica envio recente (pode segurar um 2º agendamento
+        // só até a migration fase6 ser aplicada — duplicar é pior).
+        (!historico.tabelaDisponivel &&
+          (disparosHoje.has(chaveLegada) || disparosOntem.has(chaveLegada)));
+      const bloqueadoMotivo =
+        optOuts.fonte === 'indisponivel' ? 'opt_out_indisponivel'
+        : clienteOptOut(optOuts, cliente?.id, telefone) ? 'opt_out'
+        : null;
 
       return {
         id: a.id,
+        cliente_id: cliente?.id ?? null,
         tipo: 'feedback',
         chaveUnica,
+        chave_legada: chaveLegada,
         nome: cliente?.name ?? null,
         telefone,
         servico: nomeProcedimento,
@@ -136,6 +158,8 @@ export async function GET(req: Request) {
         wa_link: telefone ? waMeLink(telefone, msg) : '',
         ja_enviado_hoje: jaEnviado,
         enviada_via_api: jaEnviado,
+        opt_out: bloqueadoMotivo === 'opt_out',
+        bloqueado_motivo: bloqueadoMotivo,
       };
     }));
 
@@ -150,6 +174,16 @@ export async function GET(req: Request) {
         config_feedback: config.feedback,
         enviados_automaticos: 0,
         itens,
+      });
+    }
+
+    // JANELA DE ENVIO (fase 6): nada de madrugada. force manual fura.
+    if (!force && !dentroJanelaEnvio(horaAtual, cfgFase6)) {
+      return NextResponse.json({
+        ok: true, modo: 'fora_da_janela', referencia: { hoje, ontem, anteontem },
+        hora_atual_brt: horaAtual,
+        janela: { inicio: cfgFase6.janelaInicio, fim: cfgFase6.janelaFim },
+        total: itens.length, enviados_automaticos: 0, itens,
       });
     }
 
@@ -179,19 +213,28 @@ export async function GET(req: Request) {
         // TRAVA 2: Verificar horário programado
         if (!force && horaAtual < config.feedback.horario) continue;
 
-        // TRAVA 3: Anti-Duplicação
-        if (disparosHoje.has(item.chaveUnica)) continue;
+        // TRAVA 3: opt-out (fase 6)
+        if (item.bloqueado_motivo) continue;
 
-        // TRAVA 4: Garante intervalo mínimo de pelo menos 1 minuto (60s) desde o último envio
+        // TRAVA 4: Anti-Duplicação por agendamento (reserva atômica)
+        if (item.ja_enviado_hoje) continue;
+        const reserva = await reservarDisparo({
+          chaveUnica: item.chaveUnica, tipo: 'feedback',
+          clienteId: item.cliente_id, telefone: item.telefone,
+        });
+        if (reserva === 'duplicado') continue;
+
+        // TRAVA 5: Garante intervalo mínimo de pelo menos 1 minuto (60s) desde o último envio
         await aguardarJanelaSeguraAntesDoDisparo(config.intervalo_segundos);
 
         const r = await enviarTexto(item.telefone, item.mensagem);
+        await concluirDisparo(item.chaveUnica, r.ok);
         if (r.ok) {
           enviadosAutomaticos++;
           item.enviada_via_api = true;
           item.ja_enviado_hoje = true;
           disparosHoje.add(item.chaveUnica);
-          await registrarDisparoHoje(item.chaveUnica, hoje);
+          await registrarDisparoHoje([item.chaveUnica, item.chave_legada], hoje);
         } else {
           falhas.push({ nome: item.nome, error: r.error ?? '' });
         }

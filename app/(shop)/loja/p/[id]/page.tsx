@@ -10,7 +10,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 
 import { supabase } from '@/lib/supabase';
 import { type ShopProduct } from '@/lib/shop-mock';
-import { mapDbProductToShopProduct } from '@/lib/shop-utils';
+import { mapDbProductToShopProduct, hasRealRating } from '@/lib/shop-utils';
 import { ShopProductImage } from '@/components/shop/ShopProductImage';
 
 function toProduct(p: any): ShopProduct {
@@ -186,14 +186,16 @@ export default function ProductDetailPage() {
           <div className="text-[10px] text-amber-600 font-bold uppercase tracking-widest mb-1.5">{produto.category}</div>
           <h1 className="text-xl md:text-2xl font-light text-slate-900 leading-snug mb-3">{produto.name}</h1>
 
-          <div className="flex items-center gap-2 mb-4">
-            <div className="flex text-amber-400 gap-0.5">
-              {[...Array(5)].map((_, i) => (
-                <Star key={i} size={12} fill={i < Math.round(produto.rating) ? 'currentColor' : 'none'} className={i >= Math.round(produto.rating) ? 'text-slate-200' : ''} />
-              ))}
+          {hasRealRating(produto) && (
+            <div className="flex items-center gap-2 mb-4">
+              <div className="flex text-amber-400 gap-0.5">
+                {[...Array(5)].map((_, i) => (
+                  <Star key={i} size={12} fill={i < Math.round(produto.rating!) ? 'currentColor' : 'none'} className={i >= Math.round(produto.rating!) ? 'text-slate-200' : ''} />
+                ))}
+              </div>
+              <span className="text-slate-500 text-[11px]">{produto.rating!.toFixed(1)} ({produto.reviews} avaliações)</span>
             </div>
-            <span className="text-slate-500 text-[11px]">{produto.rating.toFixed(1)} ({produto.reviews} avaliações)</span>
-          </div>
+          )}
 
           <div className="mb-5">
             {produto.original_price && produto.price !== null && produto.original_price > produto.price && (

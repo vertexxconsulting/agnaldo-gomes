@@ -24,7 +24,7 @@ export default function AlunoDashboardPage() {
       setLoading(true);
       try {
         const [coursesRes, progressoData, configData] = await Promise.all([
-          supabase.from('courses').select('*').order('created_at', { ascending: false }),
+          supabase.from('courses').select('id, title, description, thumbnail_url, price, original_price, current_price, status, is_published, duration_hours, level').order('created_at', { ascending: false }),
           getProgressoAluno(),
           supabase.from('academy_settings').select('welcome_video_url').eq('id', 1).single()
         ]);
@@ -65,7 +65,6 @@ export default function AlunoDashboardPage() {
             current_price: c.current_price,
             status: c.status,
             is_published: c.is_published,
-            stripe_payment_link: c.stripe_payment_link,
             duracaoHoras: c.duration_hours || 0,
             totalAulas: 0,
             nivel: c.level || 'Iniciante',
@@ -79,6 +78,10 @@ export default function AlunoDashboardPage() {
           }));
         }
 
+        // Fase 6: aluno não vê curso em rascunho (só publicado ou já matriculado; admin vê tudo).
+        if (!userIsAdmin) {
+          listaFinal = listaFinal.filter((c: any) => aprovados[c.id] || c.status === 'PUBLISHED' || (c.status == null && c.is_published !== false));
+        }
         setCursos(listaFinal);
         setProgressoAluno(progressoData);
         setCursosAprovados(aprovados);
@@ -298,8 +301,7 @@ export default function AlunoDashboardPage() {
                     price: c.price,
                     original_price: c.original_price,
                     current_price: c.current_price,
-                    stripe_payment_link: c.stripe_payment_link,
-                    status: c.status,
+                            status: c.status,
                     is_published: c.is_published,
                   }}
                   isEnrolled={enrolled}
@@ -333,8 +335,7 @@ export default function AlunoDashboardPage() {
                       price: c.price,
                       original_price: c.original_price,
                       current_price: c.current_price,
-                      stripe_payment_link: c.stripe_payment_link,
-                      status: c.status,
+                                status: c.status,
                       is_published: c.is_published,
                     }}
                     isEnrolled={enrolled}

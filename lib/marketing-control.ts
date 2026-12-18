@@ -185,14 +185,22 @@ export async function aguardarJanelaSeguraAntesDoDisparo(intervaloSegundos: numb
  * Registra um envio no log do dia para prevenir qualquer duplicidade
  * e atualiza o timestamp global do último disparo.
  */
-export async function registrarDisparoHoje(chaveUnica: string, dataISO: string): Promise<void> {
+export async function registrarDisparoHoje(
+  chaveUnica: string | string[],
+  dataISO: string
+): Promise<void> {
   const agoraTs = Date.now();
   ultimoDisparoMemoriaTs = agoraTs;
   try {
     const supabase = await getSupabaseServiceClient();
     const chaveSetting = `marketing_disparos_${dataISO}`;
     const setExistente = await getDisparosHoje(dataISO);
-    setExistente.add(chaveUnica);
+    // Fase 6 grava a chave nova (por agendamento/data) E a legada (por
+    // cliente) no mesmo log: preview e cooldown/teto pré-migration leem
+    // o formato legado sem duplicar na transição.
+    for (const chave of Array.isArray(chaveUnica) ? chaveUnica : [chaveUnica]) {
+      setExistente.add(chave);
+    }
 
     const isoNow = new Date(agoraTs).toISOString();
     await Promise.all([

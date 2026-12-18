@@ -22,6 +22,11 @@ import {
   getMarketingConfig, getDisparosHoje, registrarDisparoHoje,
   aguardarJanelaSeguraAntesDoDisparo, horaAtualBRT, tentarObterLockDisparo, liberarLockDisparo,
 } from '@/lib/marketing-control';
+import {
+  getConfigFase6, dentroJanelaEnvio, carregarHistoricoMarketing,
+  desdeHistorico, reservarDisparo, concluirDisparo,
+} from '@/lib/cron-mensagens';
+import { buildCancelamentoClienteUrl } from '@/lib/cancel-token';
 
 // Estende o timeout da função serverless para até 300 segundos (plano Pro do Vercel)
 export const maxDuration = 300;
@@ -54,6 +59,10 @@ export async function GET(req: Request) {
     const supabase = await getSupabaseServiceClient();
     const config = await getMarketingConfig();
     const disparosHoje = await getDisparosHoje(hoje);
+    const cfgFase6 = await getConfigFase6();
+    const historico = await carregarHistoricoMarketing(desdeHistorico(hoje, cfgFase6));
+    // Confirmação/lembrete são transacionais: opt-out de marketing NÃO
+    // bloqueia (cliente tem horário marcado). Janela e anti-duplicação sim.
 
     // Agendamentos ativos de amanhã e hoje
     const selectAg = `
@@ -80,6 +89,8 @@ export async function GET(req: Request) {
       cliente_id?: string | null;
       tipo: 'confirmacao_vespera' | 'lembrete_hoje';
       chaveUnica: string;
+      chave_legada: string;
+      bloqueado_motivo: string | null;
       nome: string | null;
       telefone: string;
       telefone_original?: string | null;
@@ -95,37 +106,37 @@ export async function GET(req: Request) {
 
     const itens: ItemMsg[] = [];
 
-    // Véspera (Deduplica por cliente mantendo o primeiro agendamento ordenado por horário)
+    // Véspera: um item POR AGENDAMENTO (fase 6 — 2º horário do dia não
+    // fica escondido atrás do dedup por cliente).
     if (!tipoFiltro || tipoFiltro === 'confirmacao_vespera') {
-      const vesperaPorCliente = new Map<string, AgendamentoJoin>();
-      for (const a of (vesperaRes.data ?? []) as unknown as AgendamentoJoin[]) {
-        const chaveCliente = a.cliente?.id || a.cliente?.phone || a.id;
-        if (!vesperaPorCliente.has(chaveCliente)) {
-          vesperaPorCliente.set(chaveCliente, a);
-        }
-      }
-
-      const listaVespera = Array.from(vesperaPorCliente.values()).sort((a, b) => 
+      const listaVespera = [...((vesperaRes.data ?? []) as unknown as AgendamentoJoin[])].sort((a, b) =>
         (a.start_time ?? '').localeCompare(b.start_time ?? '')
       );
 
       for (const a of listaVespera) {
         const telefoneOriginal = a.cliente?.phone ?? '';
         const telefone = normalizarTelefone(telefoneOriginal);
-        const chaveUnica = `confirmacao:${a.cliente?.id || a.id}`;
-        const msg = await msgConfirmacaoVespera({
+        const chaveUnica = `confirmacao:${a.id}`;
+        const chaveLegada = `confirmacao:${a.cliente?.id || a.id}`;
+        let msg = await msgConfirmacaoVespera({
           nome: a.cliente?.name ?? '',
           data: a.date,
           hora: (a.start_time ?? '').slice(0, 5),
           servico: a.servico?.name ?? 'seu atendimento',
           profissional: a.profissional?.name ?? 'nossa equipe',
         });
+        // Link de cancelamento assinado (fase 3), ligado na fase 6.
+        // Sem CANCEL_TOKEN_SECRET retorna null e o link é omitido.
+        const linkCancelamento = buildCancelamentoClienteUrl(a.id, a.date, a.start_time ?? '');
+        if (linkCancelamento) msg += `\n\nPrecisa cancelar? ${linkCancelamento}`;
 
         itens.push({
           id: a.id,
           cliente_id: a.cliente?.id || null,
           tipo: 'confirmacao_vespera',
           chaveUnica,
+          chave_legada: chaveLegada,
+          bloqueado_motivo: null,
           nome: a.cliente?.name ?? null,
           telefone,
           telefone_original: telefoneOriginal || null,
@@ -135,41 +146,40 @@ export async function GET(req: Request) {
           profissional: a.profissional?.name ?? 'Equipe',
           mensagem: msg,
           wa_link: telefone ? waMeLink(telefone, msg) : '',
-          ja_enviado_hoje: disparosHoje.has(chaveUnica),
-          enviada_via_api: disparosHoje.has(chaveUnica),
+          ja_enviado_hoje: historico.chaves.has(chaveUnica) || disparosHoje.has(chaveLegada),
+          enviada_via_api: historico.chaves.has(chaveUnica) || disparosHoje.has(chaveLegada),
         });
       }
     }
 
-    // Mesmo dia (Deduplica por cliente mantendo o primeiro agendamento ordenado por horário)
+    // Mesmo dia: um lembrete por agendamento, nunca depois do horário.
     if (!tipoFiltro || tipoFiltro === 'lembrete_hoje') {
-      const hojePorCliente = new Map<string, AgendamentoJoin>();
-      for (const a of (hojeRes.data ?? []) as unknown as AgendamentoJoin[]) {
-        const chaveCliente = a.cliente?.id || a.cliente?.phone || a.id;
-        if (!hojePorCliente.has(chaveCliente)) {
-          hojePorCliente.set(chaveCliente, a);
-        }
-      }
-
-      const listaHoje = Array.from(hojePorCliente.values()).sort((a, b) => 
+      const listaHoje = [...((hojeRes.data ?? []) as unknown as AgendamentoJoin[])].sort((a, b) =>
         (a.start_time ?? '').localeCompare(b.start_time ?? '')
       );
 
       for (const a of listaHoje) {
         const telefoneOriginal = a.cliente?.phone ?? '';
         const telefone = normalizarTelefone(telefoneOriginal);
-        const chaveUnica = `lembrete:${a.cliente?.id || a.id}`;
-        const msg = await msgLembreteMesmoDia({
+        const chaveUnica = `lembrete:${a.id}`;
+        const chaveLegada = `lembrete:${a.cliente?.id || a.id}`;
+        const horaAgendamento = (a.start_time ?? '').slice(0, 5);
+        let msg = await msgLembreteMesmoDia({
           nome: a.cliente?.name ?? '',
-          hora: (a.start_time ?? '').slice(0, 5),
+          hora: horaAgendamento,
           servico: a.servico?.name ?? 'seu atendimento',
         });
+        const linkCancelamento = buildCancelamentoClienteUrl(a.id, a.date, a.start_time ?? '');
+        if (linkCancelamento) msg += `\n\nPrecisa cancelar? ${linkCancelamento}`;
 
         itens.push({
           id: a.id,
           cliente_id: a.cliente?.id || null,
           tipo: 'lembrete_hoje',
           chaveUnica,
+          chave_legada: chaveLegada,
+          // Lembrete depois do horário do atendimento não vai (nem com force).
+          bloqueado_motivo: horaAgendamento && horaAtual >= horaAgendamento ? 'horario_passado' : null,
           nome: a.cliente?.name ?? null,
           telefone,
           telefone_original: telefoneOriginal || null,
@@ -179,8 +189,8 @@ export async function GET(req: Request) {
           profissional: a.profissional?.name ?? 'Equipe',
           mensagem: msg,
           wa_link: telefone ? waMeLink(telefone, msg) : '',
-          ja_enviado_hoje: disparosHoje.has(chaveUnica),
-          enviada_via_api: disparosHoje.has(chaveUnica),
+          ja_enviado_hoje: historico.chaves.has(chaveUnica) || disparosHoje.has(chaveLegada),
+          enviada_via_api: historico.chaves.has(chaveUnica) || disparosHoje.has(chaveLegada),
         });
       }
     }
@@ -197,6 +207,17 @@ export async function GET(req: Request) {
         config_agenda_lembrete: config.agenda_lembrete,
         enviados_automaticos: 0,
         itens,
+      });
+    }
+
+    // JANELA DE ENVIO (fase 6): nada de madrugada. force manual fura a
+    // janela, mas não o bloqueio de lembrete após o horário (por item).
+    if (!force && !dentroJanelaEnvio(horaAtual, cfgFase6)) {
+      return NextResponse.json({
+        ok: true, modo: 'fora_da_janela', referencia: { hoje, amanha },
+        hora_atual_brt: horaAtual,
+        janela: { inicio: cfgFase6.janelaInicio, fim: cfgFase6.janelaFim },
+        total: itens.length, enviados_automaticos: 0, itens,
       });
     }
 
@@ -230,22 +251,30 @@ export async function GET(req: Request) {
           if (item.tipo === 'lembrete_hoje' && horaAtual < config.agenda_lembrete.horario) continue;
         }
 
-        // TRAVA 3: Anti-Duplicação (NÃO reenvia se já foi enviado hoje)
-        if (disparosHoje.has(item.chaveUnica)) {
-          continue;
-        }
+        // TRAVA 3: lembrete após o horário do atendimento não vai
+        if (item.bloqueado_motivo) continue;
 
-        // TRAVA 4: Garante intervalo mínimo de pelo menos 1 minuto (60s) desde o último envio
+        // TRAVA 4: Anti-Duplicação por agendamento (reserva atômica)
+        if (item.ja_enviado_hoje) continue;
+        const reserva = await reservarDisparo({
+          chaveUnica: item.chaveUnica,
+          tipo: item.tipo === 'confirmacao_vespera' ? 'confirmacao' : 'lembrete',
+          clienteId: item.cliente_id, telefone: item.telefone,
+        });
+        if (reserva === 'duplicado') continue;
+
+        // TRAVA 5: Garante intervalo mínimo de pelo menos 1 minuto (60s) desde o último envio
         await aguardarJanelaSeguraAntesDoDisparo(config.intervalo_segundos);
 
         // Enviar mensagem
         const r = await enviarTexto(item.telefone, item.mensagem);
+        await concluirDisparo(item.chaveUnica, r.ok);
         if (r.ok) {
           enviadosAutomaticos++;
           item.enviada_via_api = true;
           item.ja_enviado_hoje = true;
-          disparosHoje.add(item.chaveUnica);
-          await registrarDisparoHoje(item.chaveUnica, hoje);
+          disparosHoje.add(item.chave_legada);
+          await registrarDisparoHoje([item.chaveUnica, item.chave_legada], hoje);
         } else {
           falhas.push({ nome: item.nome, error: r.error ?? '' });
         }

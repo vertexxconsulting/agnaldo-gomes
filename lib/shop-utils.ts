@@ -188,15 +188,36 @@ export function mapDbProductToShopProduct(row: Record<string, unknown>): ShopPro
     original_price: promo.original_price,
     discount_pct: promo.discount_pct,
     stock_quantity: syncedStock,
-    rating:
-      row.rating !== null && row.rating !== undefined
-        ? Number(row.rating)
-        : 4.8,
+    // Nota só existe com avaliações reais: sem reviews (ou nota fora de
+    // 0–5) rating é null e a vitrine não mostra estrela/nota nenhuma.
+    // Antes caía num 4.8 inventado com "(0)" avaliações (auditoria fase 6).
+    rating: (() => {
+      const reviews = row.reviews != null ? Number(row.reviews) : 0;
+      const rating = row.rating != null ? Number(row.rating) : NaN;
+      return reviews > 0 && Number.isFinite(rating) && rating > 0 && rating <= 5
+        ? rating
+        : null;
+    })(),
     reviews:
       row.reviews !== null && row.reviews !== undefined
-        ? Number(row.reviews)
+        ? Math.max(0, Math.floor(Number(row.reviews)) || 0)
         : 0,
     featured: Boolean(row.featured ?? false),
     tagline: promo.cleanTagline,
   };
+}
+
+/** Slug estável de categoria ("Tratamento Capilar" -> "tratamento-capilar"). */
+export function slugifyShopCategory(category: string): string {
+  return String(category || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/** true só quando há nota real para exibir (avaliações > 0 e nota válida). */
+export function hasRealRating(p: { rating: number | null; reviews: number }): boolean {
+  return p.rating !== null && p.reviews > 0;
 }

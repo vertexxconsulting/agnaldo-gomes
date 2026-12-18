@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { ShoppingBag, ArrowLeft, ExternalLink } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { type ShopProduct } from '@/lib/shop-mock';
-import { mapDbProductToShopProduct } from '@/lib/shop-utils';
+import { mapDbProductToShopProduct, slugifyShopCategory } from '@/lib/shop-utils';
 import { ShopProductImage } from '@/components/shop/ShopProductImage';
 
 // Mapeia o slug da URL para a categoria usada na vitrine/mock
@@ -45,12 +45,10 @@ export default function CategoriaPage({ params }: { params: Promise<{ slug: stri
 
     async function fetchProducts() {
       try {
-        let q = supabase.from('products').select('*, salon_inventory(id, name, stock_qty, image_url)').eq('active', true);
-        if (slug !== 'mais-vendidos' && slug !== 'recomendacoes') {
-          const mapped = SLUG_CATEGORY[slug];
-          if (mapped) q = q.eq('category', mapped);
-        }
-        const { data, error } = await q;
+        const { data, error } = await supabase
+          .from('products')
+          .select('*, salon_inventory(id, name, stock_qty, image_url)')
+          .eq('active', true);
         if (cancelled) return;
         if (error) {
           console.error('Supabase error:', error.message);
@@ -74,19 +72,26 @@ export default function CategoriaPage({ params }: { params: Promise<{ slug: stri
     };
   }, [slug]);
 
-  const categoryName = getCategoryName(slug);
+  const nomeReal = products.find(p => slugifyShopCategory(p.category) === slug)?.category;
+  const categoryName = nomeReal ?? getCategoryName(slug);
   const targetCategory = SLUG_CATEGORY[slug] ?? null;
 
   const filtered = products.filter(p => {
     if (!p.active) return false;
     if (p.type !== 'AFFILIATE_ML' && (p.stock_quantity ?? 0) <= 0) return false;
-    if (targetCategory && p.category !== targetCategory) return false;
-    return true;
+    if (slug === 'mais-vendidos') return true;
+    // Recomendações = produtos em destaque, não uma categoria inventada.
+    if (slug === 'recomendacoes') return Boolean(p.featured);
+    // Slug legado (tratamento -> "Tratamento Capilar") ou slug real da
+    // categoria do produto; sem match, lista vazia (estado vazio digno).
+    return p.category === targetCategory || slugifyShopCategory(p.category) === slug;
   });
 
   const displayList =
     slug === 'mais-vendidos'
-      ? [...filtered].sort((a, b) => b.reviews - a.reviews).slice(0, 8)
+      ? [...filtered]
+          .sort((a, b) => b.reviews - a.reviews || Number(Boolean(b.featured)) - Number(Boolean(a.featured)))
+          .slice(0, 8)
       : filtered;
 
   return (

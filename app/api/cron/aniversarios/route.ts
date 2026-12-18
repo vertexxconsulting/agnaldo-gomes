@@ -17,6 +17,11 @@ import {
   getMarketingConfig, getDisparosHoje, registrarDisparoHoje,
   aguardarJanelaSeguraAntesDoDisparo, horaAtualBRT, tentarObterLockDisparo, liberarLockDisparo,
 } from '@/lib/marketing-control';
+import {
+  getConfigFase6, dentroJanelaEnvio, carregarOptOuts, clienteOptOut,
+  carregarHistoricoMarketing, desdeHistorico, reservarDisparo,
+  concluirDisparo, comRodapeOptOut, ehAniversarioHoje,
+} from '@/lib/cron-mensagens';
 
 // Estende o timeout da função serverless para até 300 segundos (plano Pro do Vercel)
 export const maxDuration = 300;
@@ -32,13 +37,15 @@ export async function GET(req: Request) {
   const force = url.searchParams.get('force') === 'true';
 
   const hoje = hojeBRT();
-  const mesDia = hoje.slice(5); // MM-DD
   const horaAtual = horaAtualBRT();
 
   try {
     const supabase = await getSupabaseServiceClient();
     const config = await getMarketingConfig();
     const disparosHoje = await getDisparosHoje(hoje);
+    const cfgFase6 = await getConfigFase6();
+    const optOuts = await carregarOptOuts();
+    const historico = await carregarHistoricoMarketing(desdeHistorico(hoje, cfgFase6));
 
     const { data: clientes, error } = await supabase
       .from('salon_customers')
@@ -46,27 +53,37 @@ export async function GET(req: Request) {
 
     if (error) throw error;
 
-    const aniversariantes = (clientes ?? []).filter(c => {
-      const nasc: string | null = c.birth_date ?? c.data_nascimento ?? null;
-      return Boolean(nasc) && String(nasc).slice(5) === mesDia;
-    });
+    // ehAniversarioHoje trata 29/02: em ano não bissexto recebe em 28/02
+    // (antes nunca recebia nesses anos — bug da auditoria).
+    const aniversariantes = (clientes ?? []).filter(c =>
+      ehAniversarioHoje(c.birth_date ?? c.data_nascimento ?? null, hoje)
+    );
 
     const itens = await Promise.all(aniversariantes.map(async c => {
-      const msg = await msgAniversario(c.name ?? '');
+      const msg = comRodapeOptOut(await msgAniversario(c.name ?? ''));
       const telefone = normalizarTelefone(c.phone ?? '');
-      const chaveUnica = `aniversario:${c.id}`;
-      const jaEnviado = disparosHoje.has(chaveUnica);
+      const chaveUnica = `aniversario:${c.id}:${hoje.slice(0, 4)}`;
+      const chaveLegada = `aniversario:${c.id}`;
+      const jaEnviado = historico.chaves.has(chaveUnica) || disparosHoje.has(chaveLegada);
+      const bloqueadoMotivo =
+        optOuts.fonte === 'indisponivel' ? 'opt_out_indisponivel'
+        : clienteOptOut(optOuts, c.id, telefone) ? 'opt_out'
+        : null;
 
       return {
         id: c.id,
+        cliente_id: c.id,
         tipo: 'aniversario',
         chaveUnica,
+        chave_legada: chaveLegada,
         nome: c.name ?? null,
         telefone,
         mensagem: msg,
         wa_link: telefone ? waMeLink(telefone, msg) : '',
         ja_enviado_hoje: jaEnviado,
         enviada_via_api: jaEnviado,
+        opt_out: bloqueadoMotivo === 'opt_out',
+        bloqueado_motivo: bloqueadoMotivo,
       };
     }));
 
@@ -81,6 +98,15 @@ export async function GET(req: Request) {
         config_aniversarios: config.aniversarios,
         enviados_automaticos: 0,
         itens,
+      });
+    }
+
+    // JANELA DE ENVIO (fase 6): nada de madrugada. force manual fura.
+    if (!force && !dentroJanelaEnvio(horaAtual, cfgFase6)) {
+      return NextResponse.json({
+        ok: true, modo: 'fora_da_janela', dia: hoje, hora_atual_brt: horaAtual,
+        janela: { inicio: cfgFase6.janelaInicio, fim: cfgFase6.janelaFim },
+        total: itens.length, enviados_automaticos: 0, itens,
       });
     }
 
@@ -110,19 +136,28 @@ export async function GET(req: Request) {
         // TRAVA 2: Verificar horário programado
         if (!force && horaAtual < config.aniversarios.horario) continue;
 
-        // TRAVA 3: Anti-Duplicação
-        if (disparosHoje.has(item.chaveUnica)) continue;
+        // TRAVA 3: opt-out (fase 6)
+        if (item.bloqueado_motivo) continue;
 
-        // TRAVA 4: Garante intervalo mínimo de pelo menos 1 minuto (60s) desde o último envio
+        // TRAVA 4: Anti-Duplicação (reserva atômica por cliente/ano)
+        if (item.ja_enviado_hoje) continue;
+        const reserva = await reservarDisparo({
+          chaveUnica: item.chaveUnica, tipo: 'aniversario',
+          clienteId: item.cliente_id, telefone: item.telefone,
+        });
+        if (reserva === 'duplicado') continue;
+
+        // TRAVA 5: Garante intervalo mínimo de pelo menos 1 minuto (60s) desde o último envio
         await aguardarJanelaSeguraAntesDoDisparo(config.intervalo_segundos);
 
         const r = await enviarTexto(item.telefone, item.mensagem);
+        await concluirDisparo(item.chaveUnica, r.ok);
         if (r.ok) {
           enviados.push(item.nome ?? '');
           item.enviada_via_api = true;
           item.ja_enviado_hoje = true;
-          disparosHoje.add(item.chaveUnica);
-          await registrarDisparoHoje(item.chaveUnica, hoje);
+          disparosHoje.add(item.chave_legada);
+          await registrarDisparoHoje([item.chaveUnica, item.chave_legada], hoje);
         } else {
           falhas.push({ nome: item.nome ?? '', error: r.error ?? '' });
         }

@@ -17,6 +17,11 @@ import {
   getMarketingConfig, getDisparosHoje, registrarDisparoHoje,
   aguardarJanelaSeguraAntesDoDisparo, horaAtualBRT, tentarObterLockDisparo, liberarLockDisparo,
 } from '@/lib/marketing-control';
+import {
+  getConfigFase6, dentroJanelaEnvio, carregarOptOuts, clienteOptOut,
+  carregarHistoricoMarketing, desdeHistorico, cooldownAtivo, tetoAtingido,
+  reservarDisparo, concluirDisparo, comRodapeOptOut,
+} from '@/lib/cron-mensagens';
 
 // Estende o timeout da função serverless para até 300 segundos (plano Pro do Vercel)
 export const maxDuration = 300;
@@ -41,6 +46,10 @@ export async function GET(req: Request) {
     const supabase = await getSupabaseServiceClient();
     const config = await getMarketingConfig();
     const disparosHoje = await getDisparosHoje(hoje);
+    // Fase 6: janela, opt-out, cooldown (30d) e teto de marketing.
+    const cfgFase6 = await getConfigFase6();
+    const optOuts = await carregarOptOuts();
+    const historico = await carregarHistoricoMarketing(desdeHistorico(hoje, cfgFase6));
 
     // 1. Todos os clientes com telefone
     const { data: clientes, error: errClientes } = await supabase
@@ -79,15 +88,26 @@ export async function GET(req: Request) {
       const ultima = ultimaConclusaoPorCliente.get(c.id)!;
       const diff = new Date(`${hoje}T12:00:00`).getTime() - new Date(`${ultima}T12:00:00`).getTime();
       const dias = Math.floor(diff / (24 * 3600 * 1000));
-      const msg = await msgReativacao(c.name ?? '', dias);
+      const msg = comRodapeOptOut(await msgReativacao(c.name ?? '', dias));
       const telefone = normalizarTelefone(c.phone ?? '');
-      const chaveUnica = `reativacao:${c.id}`;
-      const jaEnviado = disparosHoje.has(chaveUnica);
+      const chaveUnica = `reativacao:${c.id}:${hoje}`;
+      const chaveLegada = `reativacao:${c.id}`;
+      const jaEnviado = historico.chaves.has(chaveUnica) || disparosHoje.has(chaveLegada);
+      // Bloqueios fase 6 (preview mostra o motivo; execute pula).
+      const ultimaReativacao = historico.ultimaReativacaoPorCliente.get(c.id);
+      const bloqueadoMotivo =
+        optOuts.fonte === 'indisponivel' ? 'opt_out_indisponivel'
+        : clienteOptOut(optOuts, c.id, telefone) ? 'opt_out'
+        : cooldownAtivo(ultimaReativacao, hoje, cfgFase6.reativacaoCooldownDias) ? 'cooldown'
+        : tetoAtingido(historico.contagemMarketingPorCliente.get(c.id) ?? 0, cfgFase6) ? 'teto_marketing'
+        : null;
 
       return {
         id: c.id,
+        cliente_id: c.id,
         tipo: 'reativacao',
         chaveUnica,
+        chave_legada: chaveLegada,
         nome: c.name,
         telefone,
         diasDesdeUltima: dias,
@@ -95,6 +115,9 @@ export async function GET(req: Request) {
         wa_link: telefone ? waMeLink(telefone, msg) : '',
         ja_enviado_hoje: jaEnviado,
         enviada_via_api: jaEnviado,
+        opt_out: bloqueadoMotivo === 'opt_out',
+        bloqueado_motivo: bloqueadoMotivo,
+        ultima_reativacao: ultimaReativacao ?? null,
       };
     }));
 
@@ -109,6 +132,15 @@ export async function GET(req: Request) {
         config_reativacao: config.reativacao,
         enviados_automaticos: 0,
         itens,
+      });
+    }
+
+    // JANELA DE ENVIO (fase 6): nada de madrugada. force manual fura.
+    if (!force && !dentroJanelaEnvio(horaAtual, cfgFase6)) {
+      return NextResponse.json({
+        ok: true, modo: 'fora_da_janela', dia: hoje, hora_atual_brt: horaAtual,
+        janela: { inicio: cfgFase6.janelaInicio, fim: cfgFase6.janelaFim },
+        total: itens.length, enviados_automaticos: 0, itens,
       });
     }
 
@@ -138,19 +170,28 @@ export async function GET(req: Request) {
         // TRAVA 2: Verificar horário programado
         if (!force && horaAtual < config.reativacao.horario) continue;
 
-        // TRAVA 3: Anti-Duplicação
-        if (disparosHoje.has(item.chaveUnica)) continue;
+        // TRAVA 3: opt-out / cooldown / teto (fase 6)
+        if (item.bloqueado_motivo) continue;
 
-        // TRAVA 4: Garante intervalo mínimo de pelo menos 1 minuto (60s) desde o último envio
+        // TRAVA 4: Anti-Duplicação (legado do dia + reserva atômica)
+        if (item.ja_enviado_hoje || disparosHoje.has(item.chave_legada)) continue;
+        const reserva = await reservarDisparo({
+          chaveUnica: item.chaveUnica, tipo: 'reativacao',
+          clienteId: item.cliente_id, telefone: item.telefone,
+        });
+        if (reserva === 'duplicado') continue;
+
+        // TRAVA 5: Garante intervalo mínimo de pelo menos 1 minuto (60s) desde o último envio
         await aguardarJanelaSeguraAntesDoDisparo(config.intervalo_segundos);
 
         const r = await enviarTexto(item.telefone, item.mensagem);
+        await concluirDisparo(item.chaveUnica, r.ok);
         if (r.ok) {
           enviadosAutomaticos++;
           item.enviada_via_api = true;
           item.ja_enviado_hoje = true;
-          disparosHoje.add(item.chaveUnica);
-          await registrarDisparoHoje(item.chaveUnica, hoje);
+          disparosHoje.add(item.chave_legada);
+          await registrarDisparoHoje([item.chaveUnica, item.chave_legada], hoje);
         } else {
           falhas.push({ nome: item.nome ?? '', error: r.error ?? '' });
         }

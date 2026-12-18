@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Download, FileText, ChevronRight, ListVideo, Video } from 'lucide-react';
 import { Button } from '@/components/Button';
 import { LessonPlayer } from '@/components/LessonPlayer';
@@ -57,12 +57,14 @@ export default function EpisodioPage({
 
   const isDone = (aulaId: string) => progressoMap.get(aulaId) ?? false;
 
+  const inicioTelaRef = useRef(Date.now());
   const handleMarcarConcluida = async () => {
     const novaConcluida = !concluidaLocal;
-    setConcluidaLocal(novaConcluida);
     try {
       const { salvarProgressoAula } = await import('@/lib/mock-data');
-      await salvarProgressoAula(aula.id, novaConcluida);
+      const tempoSegundos = Math.floor((Date.now() - inicioTelaRef.current) / 1000);
+      const ok = await salvarProgressoAula(aula.id, novaConcluida, tempoSegundos);
+      if (ok) setConcluidaLocal(novaConcluida);
     } catch (err) {
       console.error('Erro ao salvar progresso:', err);
     }

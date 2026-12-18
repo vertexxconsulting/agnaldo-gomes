@@ -47,8 +47,9 @@ export default function CoursePage() {
       // 1. Fetch Course Details
       const { data: courseData, error: courseError } = await supabase
         .from('courses')
-        .select('*')
+        .select('id, title, description, thumbnail_url, price, current_price, original_price, duration_hours, level, slug, status')
         .eq('slug', slug)
+        .eq('status', 'PUBLISHED')
         .single();
 
       if (courseError || !courseData) {

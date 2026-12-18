@@ -565,32 +565,21 @@ async function fetchProgressoAluno(): Promise<Progresso[]> {
  * Marca/desmarca uma aula como concluída para o aluno logado.
  * lesson_progress não tem constraint única — faz select→update|insert.
  */
-export async function salvarProgressoAula(aulaId: string, concluida: boolean): Promise<boolean> {
+export async function salvarProgressoAula(aulaId: string, concluida: boolean, tempoSegundos = 0): Promise<boolean> {
+  // Fase 6: progresso só via servidor (valida matrícula ativa e tempo
+  // assistido). Antes era upsert direto do navegador — forjável.
   try {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return false;
-    const { data: existente } = await supabase
-      .from('lesson_progress')
-      .select('id')
-      .eq('user_id', user.id)
-      .eq('lesson_id', aulaId)
-      .maybeSingle();
-    if (existente?.id) {
-      const { error } = await supabase
-        .from('lesson_progress')
-        .update({ completed: concluida, completed_at: concluida ? new Date().toISOString() : null })
-        .eq('id', existente.id);
-      return !error;
+    const res = await fetch('/api/aluno/progresso', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aulaId, concluida, tempoSegundos }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      if (data?.error) alert(data.error);
+      return false;
     }
-    const { error } = await supabase
-      .from('lesson_progress')
-      .insert({
-        user_id: user.id,
-        lesson_id: aulaId,
-        completed: concluida,
-        completed_at: concluida ? new Date().toISOString() : null,
-      });
-    return !error;
+    return true;
   } catch {
     return false;
   }

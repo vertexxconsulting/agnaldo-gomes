@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireAcademyAuth } from '@/lib/api-auth';
+import { getSupabaseServiceClient } from '@/lib/supabase/server';
 
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string; moduloId: string }> }) {
   const auth = await requireAcademyAuth();
@@ -41,14 +42,16 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   const { moduloId } = await params;
 
   try {
-    // Delete lessons first
-    await auth.supabase!.from('lessons').delete().eq('module_id', moduloId);
-
-    const { error } = await auth.supabase!
-      .from('modules')
-      .delete()
-      .eq('id', moduloId);
-
+    // Fase 6: RPC transacional; fallback ordenado checando cada etapa.
+    const serviceClient = await getSupabaseServiceClient();
+    const rpc = await serviceClient.rpc('delete_module_cascade', { p_module_id: moduloId });
+    if (!rpc.error) return NextResponse.json({ success: true });
+    if (!/delete_module_cascade|PGRST202|42883/.test(`${rpc.error.code} ${rpc.error.message}`)) {
+      return NextResponse.json({ error: rpc.error.message }, { status: 500 });
+    }
+    const { error: e1 } = await auth.supabase!.from('lessons').delete().eq('module_id', moduloId);
+    if (e1) return NextResponse.json({ error: `Erro ao excluir aulas: ${e1.message}` }, { status: 500 });
+    const { error } = await auth.supabase!.from('modules').delete().eq('id', moduloId);
     if (error) {
       console.error('[api/admin-academy/cursos/[id]/modulos/[moduloId]] Erro ao excluir módulo:', error);
       return NextResponse.json({ error: error.message }, { status: 500 });

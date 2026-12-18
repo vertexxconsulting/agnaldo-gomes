@@ -3,13 +3,14 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { ShoppingBag, ArrowRight, Star, Truck, ShieldCheck, Search, Sparkles, Flame, ExternalLink } from 'lucide-react';
+import { ShoppingBag, ArrowRight, Star, Truck, ShieldCheck, Search, Sparkles, Flame, ExternalLink, Gift } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useCartStore } from '@/store/cartStore';
 
 import { supabase } from '@/lib/supabase';
 import { type ShopProduct } from '@/lib/shop-mock';
-import { mapDbProductToShopProduct } from '@/lib/shop-utils';
+import { mapDbProductToShopProduct, hasRealRating } from '@/lib/shop-utils';
+import { FIDELIDADE_PADRAO, type FidelidadeConfig } from '@/lib/fidelidade';
 import { ShopProductImage } from '@/components/shop/ShopProductImage';
 
 const heroSlides = [
@@ -41,6 +42,9 @@ export default function LojaHome() {
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  // Slides do hero cuja mídia falhou: vídeo vira imagem, imagem é pulada.
+  const [failedSlides, setFailedSlides] = useState<Set<number>>(new Set());
+  const [fidelidade, setFidelidade] = useState<FidelidadeConfig | null>(null);
 
   const addItem = useCartStore(state => state.addItem);
 
@@ -67,6 +71,22 @@ export default function LojaHome() {
   }, []);
 
   useEffect(() => {
+    fetch('/api/admin/loja/settings')
+      .then(res => res.json())
+      .then(data => {
+        if (data && !data.error) {
+          setFidelidade({
+            ativa: data.fidelidade_ativa ?? FIDELIDADE_PADRAO.ativa,
+            pontosPorReal: Number(data.fidelidade_pontos_por_real) > 0 ? Number(data.fidelidade_pontos_por_real) : FIDELIDADE_PADRAO.pontosPorReal,
+            resgatePontos: Number(data.fidelidade_resgate_pontos) > 0 ? Number(data.fidelidade_resgate_pontos) : FIDELIDADE_PADRAO.resgatePontos,
+            resgateValor: Number(data.fidelidade_resgate_valor) > 0 ? Number(data.fidelidade_resgate_valor) : FIDELIDADE_PADRAO.resgateValor,
+          });
+        }
+      })
+      .catch(() => setFidelidade(null));
+  }, []);
+
+  useEffect(() => {
     if (heroSlides[currentSlide].type === 'video' && videoRef.current) {
       videoRef.current.playbackRate = 0.8;
     }
@@ -74,10 +94,20 @@ export default function LojaHome() {
 
   useEffect(() => {
     const interval = setInterval(() => {
-      setCurrentSlide((prev) => (prev + 1) % heroSlides.length);
+      setCurrentSlide((prev) => {
+        // Pula imagens que falharam; o vídeo tem fallback próprio e fica.
+        for (let passo = 1; passo <= heroSlides.length; passo++) {
+          const next = (prev + passo) % heroSlides.length;
+          if (heroSlides[next].type === 'video' || !failedSlides.has(next)) return next;
+        }
+        return prev;
+      });
     }, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [failedSlides]);
+
+  const marcarSlideQuebrado = (idx: number) =>
+    setFailedSlides((prev) => (prev.has(idx) ? prev : new Set(prev).add(idx)));
 
   const categories = useMemo(() => {
     return [...new Set(products.filter(p => p.active && (p.type === 'AFFILIATE_ML' || (p.stock_quantity ?? 0) > 0)).map(p => p.category))];
@@ -150,23 +180,31 @@ export default function LojaHome() {
               transition={{ duration: 1 }}
               className="absolute inset-0 w-full h-full"
             >
-              {heroSlides[currentSlide].type === 'video' ? (
+              {heroSlides[currentSlide].type === 'video' && !failedSlides.has(currentSlide) ? (
                 <video
                   ref={videoRef}
                   src={heroSlides[currentSlide].src}
+                  poster="/opt/loja1.png"
+                  preload="metadata"
                   autoPlay
                   loop
                   muted
                   playsInline
+                  onError={() => marcarSlideQuebrado(currentSlide)}
                   className="w-full h-full object-cover"
                 />
               ) : (
+                // Fallback do vídeo quebrado (e slides de imagem): nunca hero vazio.
                 <Image
-                  src={heroSlides[currentSlide].src}
+                  src={heroSlides[currentSlide].type === 'video' ? '/opt/loja1.png' : heroSlides[currentSlide].src}
                   alt="Agnaldo Gomes Store"
                   fill
+                  sizes="100vw"
                   className="object-cover"
-                  priority
+                  priority={currentSlide === 0}
+                  onError={() => {
+                    if (heroSlides[currentSlide].type !== 'video') marcarSlideQuebrado(currentSlide);
+                  }}
                 />
               )}
             </motion.div>
@@ -206,7 +244,8 @@ export default function LojaHome() {
         </div>
       </section>
 
-      {/* Barra de Categorias */}
+      {/* Barra de Categorias: só categorias com produto em estoque/afiliado */}
+      {categories.length > 0 && (
       <section className="sticky top-16 md:top-[72px] z-20 bg-white border-b border-slate-200 shadow-sm">
         <div className="container mx-auto px-4 md:px-6 py-2.5 flex gap-2 overflow-x-auto custom-scrollbar">
           <button
@@ -234,6 +273,20 @@ export default function LojaHome() {
           ))}
         </div>
       </section>
+      )}
+
+      {/* Fidelidade: só aparece com o programa ligado */}
+      {fidelidade?.ativa && (
+        <section className="bg-slate-900 text-white">
+          <div className="container mx-auto px-4 md:px-6 py-3 flex items-center justify-center gap-2 text-center">
+            <Gift size={15} className="text-amber-400 shrink-0" />
+            <p className="text-[11px] md:text-xs font-medium tracking-wide">
+              Programa de Fidelidade: ganhe <strong className="text-amber-400">{fidelidade.pontosPorReal} {fidelidade.pontosPorReal === 1 ? 'ponto' : 'pontos'} por R$ 1</strong> em atendimentos
+              {' '}— <strong className="text-amber-400">{fidelidade.resgatePontos} pontos = R$ {fidelidade.resgateValor.toFixed(2).replace('.', ',')}</strong> de desconto no resgate.
+            </p>
+          </div>
+        </section>
+      )}
 
       {/* Seção Destaques */}
       {featured.length > 0 && !selectedCategory && !search && (
@@ -277,14 +330,22 @@ export default function LojaHome() {
           ) : filtered.length === 0 ? (
             <div className="py-20 flex flex-col justify-center items-center text-center">
               <Search size={40} className="text-slate-300 mb-4" />
-              <p className="font-bold text-slate-700 mb-1">Nenhum produto encontrado</p>
-              <p className="text-xs text-slate-400 mb-5">Tente outro termo ou categoria.</p>
-              <button
-                onClick={() => { setSearch(''); setSelectedCategory(null); }}
-                className="bg-slate-900 text-white px-5 py-2 text-xs font-bold uppercase tracking-wider hover:bg-slate-800 transition-colors rounded-sm"
-              >
-                Limpar filtros
-              </button>
+              <p className="font-bold text-slate-700 mb-1">
+                {products.length === 0 ? 'A loja está sendo preparada' : 'Nenhum produto encontrado'}
+              </p>
+              <p className="text-xs text-slate-400 mb-5">
+                {products.length === 0
+                  ? 'Novos produtos chegam em breve. Fale com a equipe pelo WhatsApp para saber das novidades.'
+                  : 'Tente outro termo ou categoria.'}
+              </p>
+              {products.length > 0 && (
+                <button
+                  onClick={() => { setSearch(''); setSelectedCategory(null); }}
+                  className="bg-slate-900 text-white px-5 py-2 text-xs font-bold uppercase tracking-wider hover:bg-slate-800 transition-colors rounded-sm"
+                >
+                  Limpar filtros
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4">
@@ -382,11 +443,13 @@ function ProductCard({ produto, onAdd }: { produto: ShopProduct; onAdd: (p: Shop
           {produto.name}
         </h3>
 
-        <div className="flex items-center gap-1 mb-2">
-          <Star size={10} className="text-amber-400" fill="currentColor" />
-          <span className="text-[10px] font-bold text-slate-800">{produto.rating.toFixed(1)}</span>
-          <span className="text-[9px] text-slate-400">({produto.reviews})</span>
-        </div>
+        {hasRealRating(produto) && (
+          <div className="flex items-center gap-1 mb-2">
+            <Star size={10} className="text-amber-400" fill="currentColor" />
+            <span className="text-[10px] font-bold text-slate-800">{produto.rating!.toFixed(1)}</span>
+            <span className="text-[9px] text-slate-400">({produto.reviews})</span>
+          </div>
+        )}
 
         <div className="mt-auto">
           {produto.original_price && produto.price !== null && produto.original_price > produto.price && (

@@ -8,7 +8,8 @@ import { CardGlass } from '@/components/CardGlass';
 import { Button } from '@/components/Button';
 import { fetchEstoque, atualizarProdutoEstoqueParcial, salvarProdutoEstoque } from '@/lib/supabase-queries';
 import type { ProdutoEstoque } from '@/lib/gestao-types';
-import { Gift, Package, Plus, X } from 'lucide-react';
+import { Gift, Package, Plus, X, Search, History } from 'lucide-react';
+import { FIDELIDADE_PADRAO } from '@/lib/fidelidade';
 
 export default function FidelidadePage() {
   const { isReadOnly } = useModulePermission('fidelidade');
@@ -18,6 +19,23 @@ export default function FidelidadePage() {
 
   const [fidelidadeAtiva, setFidelidadeAtiva] = useState(true);
   const [loadingConfig, setLoadingConfig] = useState(true);
+
+  // Regra de pontos (fase 6): padrão 1 ponto/R$ 1; 100 pontos = R$ 5.
+  const [pontosPorReal, setPontosPorReal] = useState(String(FIDELIDADE_PADRAO.pontosPorReal));
+  const [resgatePontos, setResgatePontos] = useState(String(FIDELIDADE_PADRAO.resgatePontos));
+  const [resgateValor, setResgateValor] = useState(String(FIDELIDADE_PADRAO.resgateValor));
+  const [salvandoRegra, setSalvandoRegra] = useState(false);
+
+  // Resgate/saldo/extrato
+  const [buscaCliente, setBuscaCliente] = useState('');
+  const [buscandoCliente, setBuscandoCliente] = useState(false);
+  const [clientesBusca, setClientesBusca] = useState<{ id: string; nome: string; telefone: string; saldo: number }[]>([]);
+  const [clienteSel, setClienteSel] = useState<{ id: string; nome: string; telefone: string; saldo: number } | null>(null);
+  const [transacoes, setTransacoes] = useState<{ id: string; tipo: string; pontos: number; descricao?: string | null; created_at: string }[]>([]);
+  const [extratoDisponivel, setExtratoDisponivel] = useState(true);
+  const [blocosResgate, setBlocosResgate] = useState('1');
+  const [descricaoResgate, setDescricaoResgate] = useState('');
+  const [resgatando, setResgatando] = useState(false);
 
   // Modal de Adicionar
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -38,6 +56,9 @@ export default function FidelidadePage() {
       if (res.ok) {
         const data = await res.json();
         setFidelidadeAtiva(data.fidelidade_ativa ?? true);
+        if (Number(data.fidelidade_pontos_por_real) > 0) setPontosPorReal(String(data.fidelidade_pontos_por_real));
+        if (Number(data.fidelidade_resgate_pontos) > 0) setResgatePontos(String(data.fidelidade_resgate_pontos));
+        if (Number(data.fidelidade_resgate_valor) > 0) setResgateValor(String(data.fidelidade_resgate_valor));
       }
     } catch (e) {
       console.error(e);
@@ -53,15 +74,110 @@ export default function FidelidadePage() {
       const res = await fetch('/api/admin/loja/settings');
       const current = await res.json();
 
-      await fetch('/api/admin/loja/settings', {
+      const postRes = await fetch('/api/admin/loja/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...current, fidelidade_ativa: novoStatus }),
       });
+      if (!postRes.ok) throw new Error('Falha ao salvar');
     } catch (e) {
       console.error('Erro ao salvar config:', e);
       setFidelidadeAtiva(!novoStatus);
+      alert('Não foi possível salvar o liga/desliga da fidelidade. Confira sua permissão e tente de novo.');
     }
+  };
+
+  const salvarRegra = async () => {
+    if (isReadOnly) return;
+    const ppr = Number(pontosPorReal.replace(',', '.'));
+    const rp = Math.floor(Number(resgatePontos));
+    const rv = Number(resgateValor.replace(',', '.'));
+    if (!(ppr > 0) || !(rp > 0) || !(rv > 0)) {
+      alert('Regra inválida: pontos por R$ 1, pontos do resgate e valor do resgate precisam ser maiores que zero.');
+      return;
+    }
+    setSalvandoRegra(true);
+    try {
+      const atual = await (await fetch('/api/admin/loja/settings')).json();
+      const res = await fetch('/api/admin/loja/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...atual,
+          fidelidade_pontos_por_real: ppr,
+          fidelidade_resgate_pontos: rp,
+          fidelidade_resgate_valor: rv,
+        }),
+      });
+      if (!res.ok) throw new Error('Falha ao salvar');
+      alert('Regra de pontos salva. Vale para os próximos atendimentos e resgates.');
+    } catch (e) {
+      console.error('Erro ao salvar regra:', e);
+      alert('Não foi possível salvar a regra de pontos. Confira sua permissão e tente de novo.');
+    }
+    setSalvandoRegra(false);
+  };
+
+  const buscarClientes = async () => {
+    if (buscaCliente.trim().length < 2) return;
+    setBuscandoCliente(true);
+    try {
+      const res = await fetch(`/api/admin/fidelidade?search=${encodeURIComponent(buscaCliente.trim())}`);
+      const data = await res.json();
+      setClientesBusca(res.ok && Array.isArray(data.clientes) ? data.clientes : []);
+    } catch {
+      setClientesBusca([]);
+    }
+    setBuscandoCliente(false);
+  };
+
+  const selecionarCliente = async (cliente: { id: string; nome: string; telefone: string; saldo: number }) => {
+    setClienteSel(cliente);
+    setClientesBusca([]);
+    try {
+      const res = await fetch(`/api/admin/fidelidade?customer_id=${cliente.id}`);
+      const data = await res.json();
+      if (res.ok) {
+        setClienteSel(data.cliente);
+        setTransacoes(Array.isArray(data.transacoes) ? data.transacoes : []);
+        setExtratoDisponivel(data.extratoDisponivel !== false);
+      }
+    } catch { /* mantém o saldo da busca */ }
+  };
+
+  const resgatar = async () => {
+    if (isReadOnly || !clienteSel || resgatando) return;
+    const blocos = Math.floor(Number(blocosResgate));
+    const rp = Math.floor(Number(resgatePontos)) || FIDELIDADE_PADRAO.resgatePontos;
+    const rv = Number(resgateValor.replace(',', '.')) || FIDELIDADE_PADRAO.resgateValor;
+    if (!(blocos > 0)) { alert('Informe quantos blocos de pontos serão resgatados.'); return; }
+    const pontos = blocos * rp;
+    const valor = blocos * rv;
+    if (!window.confirm(`Resgatar ${pontos} pontos de ${clienteSel.nome} por R$ ${valor.toFixed(2).replace('.', ',')} de desconto? Saldo atual: ${clienteSel.saldo} pontos.`)) return;
+    setResgatando(true);
+    try {
+      const res = await fetch('/api/admin/fidelidade', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customer_id: clienteSel.id,
+          pontos,
+          descricao: descricaoResgate.trim() || undefined,
+          idempotency_key: crypto.randomUUID(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Não foi possível resgatar.');
+      } else {
+        alert(`Resgate registrado: ${data.pontos} pontos = R$ ${Number(data.valor_reais).toFixed(2).replace('.', ',')} de desconto. Novo saldo: ${data.saldo} pontos.${data.registrado === false ? ' (Extrato detalhado entra quando o SQL da fase 6 for aplicado.)' : ''}`);
+        setDescricaoResgate('');
+        await selecionarCliente({ ...clienteSel, saldo: data.saldo });
+      }
+    } catch {
+      alert('Não foi possível resgatar. Tente de novo.');
+    }
+    setResgatando(false);
   };
 
   const carregarDados = async () => {
@@ -170,6 +286,136 @@ export default function FidelidadePage() {
           </p>
         </div>
       </div>
+
+      {/* Regra de pontos + resgate (fase 6) */}
+      <CardGlass>
+        <div className="p-6 space-y-6">
+          <div>
+            <h2 className="text-lg font-semibold text-[var(--foreground)] flex items-center gap-2 mb-1">
+              <Gift className="w-5 h-5 text-rose-500" />
+              Regra de Pontos
+            </h2>
+            <p className="text-sm text-[var(--muted-foreground)] mb-4">
+              Atendimento concluído e pago credita pontos automaticamente ao cliente.
+              {fidelidadeAtiva ? '' : ' O programa está DESLIGADO: nada é creditado nem resgatado, e a faixa some da loja.'}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <label className="block">
+                <span className="block text-sm text-[var(--muted-foreground)] mb-1">Pontos por R$ 1 pago</span>
+                <input type="number" min="0" step="0.1" disabled={isReadOnly} value={pontosPorReal}
+                  onChange={(e) => setPontosPorReal(e.target.value)}
+                  className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-xl px-4 py-3 text-[var(--foreground)] outline-none focus:border-[var(--accent)] disabled:opacity-60" />
+              </label>
+              <label className="block">
+                <span className="block text-sm text-[var(--muted-foreground)] mb-1">Resgate: pontos por bloco</span>
+                <input type="number" min="1" step="1" disabled={isReadOnly} value={resgatePontos}
+                  onChange={(e) => setResgatePontos(e.target.value)}
+                  className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-xl px-4 py-3 text-[var(--foreground)] outline-none focus:border-[var(--accent)] disabled:opacity-60" />
+              </label>
+              <label className="block">
+                <span className="block text-sm text-[var(--muted-foreground)] mb-1">Resgate: R$ de desconto por bloco</span>
+                <input type="number" min="0" step="0.5" disabled={isReadOnly} value={resgateValor}
+                  onChange={(e) => setResgateValor(e.target.value)}
+                  className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-xl px-4 py-3 text-[var(--foreground)] outline-none focus:border-[var(--accent)] disabled:opacity-60" />
+              </label>
+            </div>
+            {!isReadOnly && (
+              <Button size="sm" className="mt-4" onClick={salvarRegra} disabled={salvandoRegra}>
+                {salvandoRegra ? 'Salvando...' : 'Salvar regra'}
+              </Button>
+            )}
+          </div>
+
+          <div className="border-t border-[var(--border-subtle)] pt-6">
+            <h2 className="text-lg font-semibold text-[var(--foreground)] flex items-center gap-2 mb-4">
+              <Search className="w-5 h-5 text-rose-500" />
+              Saldo e Resgate do Cliente
+            </h2>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={buscaCliente}
+                onChange={(e) => setBuscaCliente(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') buscarClientes(); }}
+                placeholder="Buscar cliente por nome ou telefone"
+                className="flex-1 bg-[var(--background)] border border-[var(--border-subtle)] rounded-xl px-4 py-3 text-[var(--foreground)] outline-none focus:border-[var(--accent)]"
+              />
+              <Button size="sm" onClick={buscarClientes} disabled={buscandoCliente}>
+                {buscandoCliente ? 'Buscando...' : 'Buscar'}
+              </Button>
+            </div>
+            {clientesBusca.length > 0 && (
+              <div className="mt-3 divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+                {clientesBusca.map((c) => (
+                  <button key={c.id} onClick={() => selecionarCliente(c)}
+                    className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-[var(--background)]/60 transition-colors">
+                    <span className="text-sm text-[var(--foreground)]">
+                      {c.nome} <span className="text-[var(--muted-foreground)]">{c.telefone}</span>
+                    </span>
+                    <span className="text-sm font-bold text-[var(--accent)]">{c.saldo} pontos</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {clienteSel && (
+              <div className="mt-4 space-y-4">
+                <p className="text-sm text-[var(--foreground)]">
+                  <strong>{clienteSel.nome}</strong> — saldo atual:{' '}
+                  <strong className="text-[var(--accent)]">{clienteSel.saldo} pontos</strong>
+                </p>
+                {!isReadOnly && (
+                  <div className="flex flex-wrap items-end gap-3">
+                    <label className="block">
+                      <span className="block text-sm text-[var(--muted-foreground)] mb-1">
+                        Blocos de {resgatePontos} pontos (R$ {Number(resgateValor.replace(',', '.') || 0).toFixed(2).replace('.', ',')} cada)
+                      </span>
+                      <input type="number" min="1" step="1" value={blocosResgate}
+                        onChange={(e) => setBlocosResgate(e.target.value)}
+                        className="w-28 bg-[var(--background)] border border-[var(--border-subtle)] rounded-xl px-4 py-3 text-[var(--foreground)] outline-none focus:border-[var(--accent)]" />
+                    </label>
+                    <label className="block flex-1 min-w-[180px]">
+                      <span className="block text-sm text-[var(--muted-foreground)] mb-1">Descrição (opcional)</span>
+                      <input type="text" value={descricaoResgate}
+                        onChange={(e) => setDescricaoResgate(e.target.value)}
+                        placeholder="Ex.: desconto no corte de hoje"
+                        className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-xl px-4 py-3 text-[var(--foreground)] outline-none focus:border-[var(--accent)]" />
+                    </label>
+                    <Button size="sm" onClick={resgatar} disabled={resgatando || !fidelidadeAtiva}>
+                      {resgatando ? 'Resgatando...' : 'Resgatar'}
+                    </Button>
+                  </div>
+                )}
+                <div>
+                  <h3 className="text-sm font-semibold text-[var(--foreground)] flex items-center gap-2 mb-2">
+                    <History className="w-4 h-4 text-rose-500" /> Extrato recente
+                  </h3>
+                  {!extratoDisponivel ? (
+                    <p className="text-sm text-[var(--muted-foreground)]">
+                      Extrato detalhado disponível após aplicar o SQL da fase 6. O saldo acima já é o saldo real.
+                    </p>
+                  ) : transacoes.length === 0 ? (
+                    <p className="text-sm text-[var(--muted-foreground)]">Nenhuma movimentação de pontos ainda.</p>
+                  ) : (
+                    <ul className="text-sm divide-y divide-[var(--border-subtle)]">
+                      {transacoes.map((t) => (
+                        <li key={t.id} className="py-2 flex items-center justify-between gap-3">
+                          <span className="text-[var(--muted-foreground)]">
+                            {new Date(t.created_at).toLocaleDateString('pt-BR')} — {t.descricao || t.tipo}
+                          </span>
+                          <span className={t.pontos > 0 ? 'font-bold text-emerald-600' : 'font-bold text-red-500'}>
+                            {t.pontos > 0 ? '+' : ''}{t.pontos} pontos
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </CardGlass>
 
       <CardGlass>
         <div className="p-6">
