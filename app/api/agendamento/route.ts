@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
 import { getWhatsAppBookingUrl } from '@/lib/whatsapp';
-import { criarPixMercadoPago } from '@/lib/pagamentos-studio';
+import { criarPixMercadoPagoServer as criarPixMercadoPago } from '@/lib/pagamentos-studio-server';
 import { gerarPixCopiaCola } from '@/lib/noivas';
 import { MOCK_SERVICOS, MOCK_PROFISSIONAIS } from '@/lib/mock-data';
 

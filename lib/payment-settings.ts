@@ -1,55 +1,109 @@
 /**
- * Configurações de pagamento persistidas no Supabase (tabela public.payment_settings)
- * - provider 'mercado_pago' -> Studio / Dia da Noiva (campo access_token)
- * - provider 'stripe' -> Academy (campos publishable_key / secret_key)
+ * Configurações de pagamento — lado CLIENTE seguro (+ delegação no servidor).
  *
- * Se o Supabase não estiver conectado (sem env vars) ou a tabela não existir,
- * o sistema usa o fallback em localStorage — o comportamento de demonstração
- * continua funcionando enquanto as chaves reais não são inseridas.
+ * Regra da fase 2 (credenciais fora do navegador):
+ * - No navegador este módulo NUNCA lê a tabela `payment_settings`, NUNCA
+ *   guarda segredo em localStorage e NUNCA recebe access_token/secret_key.
+ *   Ele só consome status mascarado de `/api/admin/payment-settings`
+ *   (requireAdminAuth) e a publishable key do Stripe, que é pública.
+ * - Este módulo é CLIENTE apenas: nenhum import (nem dinâmico) do módulo
+ *   server, para o bundle do navegador nunca puxar service role. Código
+ *   de servidor usa `lib/payment-settings-server.ts` diretamente.
  */
 
 export type PaymentProvider = 'mercado_pago' | 'stripe';
+
+export type CredentialSource = 'env' | 'tabela' | null;
 
 export interface PaymentSettings {
   id: string;
   provider: PaymentProvider;
   environment: 'production' | 'test';
-  /** Mercado Pago: Access Token de produção */
+  /** Mercado Pago: Access Token. Só preenchido em chamada server-side. */
   access_token: string | null;
-  /** Stripe: Publishable Key */
+  /** Stripe: Publishable Key (pública, pode ir ao navegador). */
   publishable_key: string | null;
-  /** Stripe: Secret Key (nunca é enviada ao navegador em requests inseguros) */
+  /** Stripe: Secret Key. Só preenchida em chamada server-side. */
   secret_key: string | null;
   enabled: boolean;
   updated_at: string | null;
+  /**
+   * Campos mascarados presentes quando a resposta veio do navegador
+   * (status), para `isPaymentActive` funcionar sem o segredo em mãos.
+   */
+  configured?: boolean;
+  access_token_configured?: boolean;
+  secret_key_configured?: boolean;
+  access_token_last4?: string | null;
+  secret_key_last4?: string | null;
+  access_token_source?: CredentialSource;
+  secret_key_source?: CredentialSource;
+  publishable_key_source?: CredentialSource;
 }
 
-const LS_PREFIX = 'payment_settings:';
-
-/** Fallback em memória/localStorage quando o Supabase não está configurado */
-function lsGet(provider: PaymentProvider): PaymentSettings | null {
-  try {
-    const raw = localStorage?.getItem?.(LS_PREFIX + provider);
-    return raw ? (JSON.parse(raw) as PaymentSettings) : null;
-  } catch {
-    return null;
-  }
+/** Status mascarado devolvido pelas rotas admin — nunca contém segredo. */
+export interface PaymentSettingsStatus {
+  provider: PaymentProvider;
+  environment: 'production' | 'test';
+  /** Efetivo: configurado e (veio de env ou switch da tabela ligado). */
+  enabled: boolean;
+  /** Credencial completa presente (MP: token; Stripe: pk + sk). */
+  configured: boolean;
+  /** Publishable é pública: vai inteira. */
+  publishable_key: string | null;
+  publishable_key_source: CredentialSource;
+  access_token: {
+    configured: boolean;
+    source: CredentialSource;
+    last4: string | null;
+  };
+  secret_key: {
+    configured: boolean;
+    source: CredentialSource;
+    last4: string | null;
+  };
+  updated_at: string | null;
 }
 
-function lsSet(provider: PaymentProvider, settings: PaymentSettings) {
-  try {
-    localStorage?.setItem?.(LS_PREFIX + provider, JSON.stringify(settings));
-  } catch {
-    /* ignore */
-  }
+export interface SavePaymentSettingsInput {
+  /**
+   * `undefined`/string vazia = manter o valor salvo (o painel nunca recebe
+   * o segredo atual, então campo em branco não pode apagar a credencial).
+   * `null` explícito = limpar. Valor novo = substituir.
+   */
+  access_token?: string | null;
+  publishable_key?: string | null;
+  secret_key?: string | null;
+  enabled?: boolean;
+  environment?: 'production' | 'test';
 }
 
 /**
- * Busca as configurações de pagamento de um provedor.
- * Ordem: Supabase conectado → Supabase; caso contrário localStorage.
+ * Remove segredos gravados por versões antigas no navegador:
+ * `payment_settings:<provider>` e `studio-mp-config`.
+ * Roda na primeira carga do módulo no cliente e antes de cada chamada.
  */
-export async function getPaymentSettings(provider: PaymentProvider): Promise<PaymentSettings> {
-  const empty: PaymentSettings = {
+export function limparCredenciaisLegadasLocalStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const ls = window.localStorage;
+    const remover: string[] = [];
+    for (let i = 0; i < ls.length; i += 1) {
+      const key = ls.key(i);
+      if (key && (key.startsWith('payment_settings:') || key === 'studio-mp-config')) {
+        remover.push(key);
+      }
+    }
+    remover.forEach((key) => ls.removeItem(key));
+  } catch {
+    /* localStorage indisponível (modo privado etc.) — nada a limpar */
+  }
+}
+
+limparCredenciaisLegadasLocalStorage();
+
+function emptySettings(provider: PaymentProvider): PaymentSettings {
+  return {
     id: '',
     provider,
     environment: 'production',
@@ -58,164 +112,143 @@ export async function getPaymentSettings(provider: PaymentProvider): Promise<Pay
     secret_key: null,
     enabled: false,
     updated_at: null,
+    configured: false,
+    access_token_configured: false,
+    secret_key_configured: false,
+    access_token_last4: null,
+    secret_key_last4: null,
+    access_token_source: null,
+    secret_key_source: null,
+    publishable_key_source: null,
   };
-
-  if (typeof window === 'undefined') {
-    // Server-side: server client inline (sem importar ./supabase/server, que
-    // depende de next/headers e quebraria o bundle client durante o SSR).
-    try {
-      const { createServerClient } = await import('@supabase/ssr');
-      const { cookies } = await import('next/headers');
-      const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-      if (!url || !key) return empty;
-      const cookieStore = await cookies();
-      const supabase = createServerClient(url, key, {
-        cookies: {
-          getAll() { return cookieStore.getAll(); },
-          setAll(cookiesToSet) {
-            try { cookiesToSet.forEach(({ name, value, options }) => cookieStore.set(name, value, options)); }
-            catch { /* ignore */ }
-          },
-        },
-      });
-      const { data, error } = await supabase
-        .from('payment_settings')
-        .select('*')
-        .eq('provider', provider)
-        .single();
-      if (!error && data) {
-        return {
-          id: data.id,
-          provider: data.provider,
-          environment: data.environment,
-          access_token: data.access_token,
-          publishable_key: data.publishable_key,
-          secret_key: data.secret_key,
-          enabled: Boolean(data.enabled),
-          updated_at: data.updated_at,
-        };
-      }
-    } catch {
-      /* fallback */
-    }
-    return empty;
-  }
-
-  try {
-    const { supabase } = await import('./supabase/client');
-    const { data, error } = await supabase
-      .from('payment_settings')
-      .select('*')
-      .eq('provider', provider)
-      .single();
-    if (!error && data) {
-      const s: PaymentSettings = {
-        id: data.id,
-        provider: data.provider,
-        environment: data.environment,
-        access_token: data.access_token,
-        publishable_key: data.publishable_key,
-        secret_key: data.secret_key,
-        enabled: Boolean(data.enabled),
-        updated_at: data.updated_at,
-      };
-      lsSet(provider, s);
-      return s;
-    }
-  } catch {
-    /* fallback */
-  }
-  return lsGet(provider) ?? empty;
 }
 
-export interface SavePaymentSettingsInput {
-  access_token?: string | null;
-  publishable_key?: string | null;
-  secret_key?: string | null;
-  enabled?: boolean;
+function statusToSettings(status: PaymentSettingsStatus): PaymentSettings {
+  return {
+    id: '',
+    provider: status.provider,
+    environment: status.environment,
+    access_token: null,
+    publishable_key: status.publishable_key,
+    secret_key: null,
+    enabled: status.enabled,
+    updated_at: status.updated_at,
+    configured: status.configured,
+    access_token_configured: status.access_token.configured,
+    secret_key_configured: status.secret_key.configured,
+    access_token_last4: status.access_token.last4,
+    secret_key_last4: status.secret_key.last4,
+    access_token_source: status.access_token.source,
+    secret_key_source: status.secret_key.source,
+    publishable_key_source: status.publishable_key_source,
+  };
 }
 
 /**
- * Salva as configurações de pagamento no Supabase (com fallback localStorage).
- * Ao salvar, limpa os campos não aplicáveis ao provedor (ex.: MP não grava secret_key).
+ * Status mascarado do provedor.
+ * Cliente: GET /api/admin/payment-settings (só admin enxerga; demais
+ * papéis recebem `null` aqui em vez de erro, para a UI degradar limpo).
+ * Servidor: delega ao módulo server-only.
+ */
+export async function getPaymentSettingsStatus(
+  provider: PaymentProvider,
+): Promise<PaymentSettingsStatus | null> {
+  limparCredenciaisLegadasLocalStorage();
+  try {
+    const res = await fetch(
+      `/api/admin/payment-settings?provider=${encodeURIComponent(provider)}`,
+      { credentials: 'same-origin', cache: 'no-store' },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { status?: PaymentSettingsStatus };
+    return data.status ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compatibilidade com os consumidores existentes:
+ * - Servidor: devolve a configuração completa (env primeiro, fallback
+ *   tabela via service role) — é o que o checkout da Academy espera.
+ * - Navegador: devolve apenas status mascarado + publishable; segredos
+ *   vêm `null` e os flags `*_configured` dizem se existem no servidor.
+ */
+export async function getPaymentSettings(
+  provider: PaymentProvider,
+): Promise<PaymentSettings> {
+  const status = await getPaymentSettingsStatus(provider);
+  return status ? statusToSettings(status) : emptySettings(provider);
+}
+
+/**
+ * Salva credenciais. Navegador: PUT /api/admin/payment-settings (o valor
+ * digitado pelo admin sobe uma vez, é gravado na tabela via service role
+ * e nunca volta). Servidor: grava direto pelo módulo server-only.
  */
 export async function savePaymentSettings(
   provider: PaymentProvider,
   input: SavePaymentSettingsInput,
-): Promise<{ ok: boolean; msg: string }> {
-  const payload: Record<string, unknown> = {};
-  if (input.access_token !== undefined) payload.access_token = input.access_token;
-  if (input.publishable_key !== undefined) payload.publishable_key = input.publishable_key;
-  if (input.secret_key !== undefined) payload.secret_key = input.secret_key;
-  if (input.enabled !== undefined) payload.enabled = input.enabled;
-
-  // Limpar campos do outro provedor para manter a tabela limpa
-  if (provider === 'mercado_pago') {
-    payload.publishable_key = null;
-    payload.secret_key = null;
-  } else {
-    payload.access_token = null;
-  }
-
-  let ok = false;
+): Promise<{ ok: boolean; msg: string; status?: PaymentSettingsStatus | null }> {
+  limparCredenciaisLegadasLocalStorage();
   try {
-    const { supabase } = await import('./supabase/client');
-    const { data, error } = await supabase
-      .from('payment_settings')
-      .upsert({ provider, ...payload }, { onConflict: 'provider' })
-      .select('*')
-      .single();
-    if (!error && data) {
-      const s: PaymentSettings = {
-        id: data.id,
-        provider: data.provider,
-        environment: data.environment,
-        access_token: data.access_token,
-        publishable_key: data.publishable_key,
-        secret_key: data.secret_key,
-        enabled: Boolean(data.enabled),
-        updated_at: data.updated_at,
+    const res = await fetch('/api/admin/payment-settings', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, ...input }),
+    });
+    const data = (await res.json().catch(() => null)) as
+      | { ok?: boolean; msg?: string; error?: string; status?: PaymentSettingsStatus }
+      | null;
+    if (!res.ok || !data?.ok) {
+      return {
+        ok: false,
+        msg: data?.error || data?.msg || 'Não foi possível salvar as credenciais.',
+        status: data?.status ?? null,
       };
-      lsSet(provider, s);
-      ok = true;
     }
+    return { ok: true, msg: data.msg || 'Credenciais salvas.', status: data.status ?? null };
   } catch {
-    /* fallback */
+    return { ok: false, msg: 'Não foi possível salvar as credenciais.', status: null };
   }
+}
 
-  if (!ok) {
-    // Fallback localStorage: montar settings a partir do fallback existente
-    const current = lsGet(provider) ?? ({
-      id: `${provider}-${Date.now()}`,
-      provider,
-      environment: 'production',
-      access_token: null,
-      publishable_key: null,
-      secret_key: null,
-      enabled: false,
-      updated_at: null,
-    } as PaymentSettings);
-    lsSet(provider, { ...current, ...payload, updated_at: new Date().toISOString() });
-    ok = true;
+/** Testa a credencial já salva (env ou tabela) no servidor, sem exibi-la. */
+export async function testPaymentSettings(
+  provider: PaymentProvider,
+): Promise<{ ok: boolean; msg: string }> {
+  limparCredenciaisLegadasLocalStorage();
+  try {
+    const res = await fetch('/api/admin/payment-settings/test', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider }),
+    });
+    const data = (await res.json().catch(() => null)) as
+      | { ok?: boolean; message?: string; error?: string }
+      | null;
+    return {
+      ok: Boolean(res.ok && data?.ok),
+      msg: data?.message || data?.error || 'Falha ao testar a credencial salva.',
+    };
+  } catch {
+    return { ok: false, msg: 'Falha ao testar a credencial salva.' };
   }
-
-  return {
-    ok,
-    msg: ok
-      ? input.enabled
-        ? 'Credenciais salvas e pagamentos ativados.'
-        : 'Credenciais salvas. Ative o switch para começar a receber pagamentos.'
-      : 'Não foi possível salvar as credenciais.',
-  };
 }
 
 /**
- * Verifica se o provedor está ativo (credenciais preenchidas + enabled).
- * Mercado Pago: access_token preenchido. Stripe: pk + sk preenchidas.
+ * Verifica se o provedor está ativo. Funciona com a configuração completa
+ * (servidor) e com o status mascarado (navegador, via flags *_configured).
  */
 export function isPaymentActive(settings: PaymentSettings): boolean {
   if (!settings.enabled) return false;
-  if (settings.provider === 'mercado_pago') return Boolean(settings.access_token);
-  return Boolean(settings.publishable_key && settings.secret_key);
+  if (settings.provider === 'mercado_pago') {
+    return Boolean(settings.access_token || settings.access_token_configured);
+  }
+  return Boolean(
+    settings.publishable_key &&
+      (settings.secret_key || settings.secret_key_configured),
+  );
 }

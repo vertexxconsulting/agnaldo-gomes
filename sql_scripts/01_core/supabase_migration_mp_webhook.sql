@@ -6,6 +6,12 @@
 
 -- Tabela para registrar cada notificação processada do Mercado Pago
 -- O UNIQUE em payment_id garante idempotência (processar apenas uma vez por pagamento)
+-- Semântica (fase 2): processed_at só é gravado após sucesso FINAL
+-- (PAID/cancelamento aplicado). pending, erro de API, pedido não
+-- encontrado e divergência de valor deixam processed_at NULL com o
+-- motivo em error_message, p/ a próxima notificação reprocessar.
+-- Assinatura x-signature: configurar MERCADOPAGO_WEBHOOK_SECRET no
+-- ambiente (segredo do painel MP); sem ela, vale a reconsulta à API.
 CREATE TABLE IF NOT EXISTS mp_webhook_logs (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   payment_id TEXT NOT NULL,

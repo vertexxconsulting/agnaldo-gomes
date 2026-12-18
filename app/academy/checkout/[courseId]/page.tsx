@@ -4,6 +4,7 @@ import { useState, useEffect, use } from 'react';
 import { useRouter } from 'next/navigation';
 import { Check, CreditCard, Mail, Loader2, AlertTriangle, Shield, Sparkles } from 'lucide-react';
 import { formatBRL } from '@/lib/pagamentos-academy';
+import { supabase } from '@/lib/supabase';
 
 interface CheckoutPageProps {
   params: Promise<{ courseId: string }>;
@@ -16,6 +17,8 @@ export default function CheckoutPage({ params }: CheckoutPageProps) {
   const [nome, setNome] = useState('');
   const [email, setEmail] = useState('');
   const [cupom, setCupom] = useState('');
+  const [cpf, setCpf] = useState('');
+  const [erroCheckout, setErroCheckout] = useState('');
   const [cupomValido, setCupomValido] = useState<boolean | null>(null);
   const [valorOriginal, setValorOriginal] = useState<number | null>(null);
   const [valorComCupom, setValorComCupom] = useState<number | null>(null);
@@ -37,6 +40,14 @@ export default function CheckoutPage({ params }: CheckoutPageProps) {
       }
     };
     carregarCurso();
+    // Checkout exige login: pré-preenche nome/e-mail da conta.
+    supabase.auth.getUser().then(({ data }: any) => {
+      if (data.user) {
+        if (data.user.email) setEmail(data.user.email);
+        const nomeConta = data.user.user_metadata?.full_name || data.user.user_metadata?.name;
+        if (nomeConta) setNome(nomeConta);
+      }
+    }).catch(() => {});
   }, [courseId]);
 
   if (courseLoading) {
@@ -55,7 +66,7 @@ export default function CheckoutPage({ params }: CheckoutPageProps) {
     );
   }
 
-  const precoCurso = Number(course.price || 0);
+  const precoCurso = Number(course.current_price ?? course.price ?? 0);
   const cupomAplicado = cupom.trim().toUpperCase();
 
   useEffect(() => {
@@ -115,18 +126,23 @@ export default function CheckoutPage({ params }: CheckoutPageProps) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          descricao: `Matrícula: ${course.title}`,
-          valorBRL: valorComCupom ?? 0,
-          nomeAluno: nome.trim(),
-          emailAluno: email.trim(),
           cursoId: courseId,
           cupom_code: cupomValido ? cupomAplicado : undefined,
           country: country,
+          cpf: country === 'BR' ? cpf.replace(/\D/g, '') : undefined,
         }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: 'Falha ao criar checkout' }));
-        throw new Error(err.error || 'Falha ao criar checkout');
+        if (res.status === 401 || err.code === 'login_required') {
+          window.location.href = `/academy/login?next=${encodeURIComponent(`/academy/checkout/${courseId}`)}`;
+          return;
+        }
+        setErroCheckout(err.code === 'cpf_required'
+          ? 'Informe um CPF válido para concluir o pagamento no Brasil.'
+          : (err.error || 'Falha ao criar checkout'));
+        setStep('info');
+        return;
       }
       const data = await res.json();
       setStep('redirect');
@@ -137,7 +153,7 @@ export default function CheckoutPage({ params }: CheckoutPageProps) {
     }
   };
 
-  const pedidoValido = nome.trim().length > 0 && email.includes('@');
+  const pedidoValido = nome.trim().length > 0 && email.includes('@') && (country !== 'BR' || cpf.replace(/\D/g, '').length === 11);
   const checkoutLabel = valorComCupom !== null && valorComCupom !== precoCurso ? `— ${formatBRL(valorComCupom)}` : '';
   const stepIcon: React.ReactNode = step === 'loading' ? <Loader2 className="w-4 h-4 animate-spin" /> : step === 'redirect' ? <Check className="w-4 h-4 text-black italic" /> : null;
 
@@ -219,6 +235,12 @@ export default function CheckoutPage({ params }: CheckoutPageProps) {
             {msgCupom}
           </div>
         )}
+        {erroCheckout && step === 'info' && (
+          <div className="bg-red-500/10 border border-red-500/20 rounded-lg p-3 mb-4 flex items-start gap-3 text-sm text-red-300">
+            <AlertTriangle className="w-5 h-5 mt-0.5 shrink-0" />
+            {erroCheckout}
+          </div>
+        )}
         {step === 'error' && (
           <div className="bg-red-500/10 border border-red-500/20 rounded-lg p-3 mb-4 text-sm text-red-300">
             Não foi possível iniciar o pagamento. Tente novamente.
@@ -276,6 +298,20 @@ export default function CheckoutPage({ params }: CheckoutPageProps) {
                 />
               </div>
               
+              {country === 'BR' && (
+                <div>
+                  <label className="block text-sm font-medium text-foreground/70 mb-1">CPF</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={cpf}
+                    onChange={e => setCpf(e.target.value)}
+                    placeholder="000.000.000-00"
+                    className="w-full px-3 py-2.5 rounded-md bg-foreground/[0.03] border border-gold/20 text-foreground placeholder:text-foreground/40 focus:border-gold focus:ring-1 focus:ring-gold outline-none text-sm"
+                  />
+                  <p className="text-xs text-foreground/50 mt-1">Necessário para emitir a cobrança (Pix/boleto/cartão).</p>
+                </div>
+              )}
               <div>
                 <label className="block text-sm font-medium text-foreground/70 mb-1">Localização (País)</label>
                 <div className="flex bg-foreground/[0.03] border border-gold/20 rounded-md p-1">
