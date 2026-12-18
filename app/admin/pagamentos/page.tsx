@@ -1,5 +1,6 @@
 'use client';
 
+import { hojeBRT } from '@/lib/data-brt';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import {
@@ -299,7 +300,7 @@ export default function AdminFinanceiro() {
   const [transacoes, setTransacoes] = useState<any[]>([]);
 
   // Estados de Atendimentos e Recebimentos do Salão
-  const [dataFiltro, setDataFiltro] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [dataFiltro, setDataFiltro] = useState<string>(() => hojeBRT());
   const [agendamentosDia, setAgendamentosDia] = useState<Agendamento[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [servicos, setServicos] = useState<Servico[]>([]);
@@ -341,7 +342,7 @@ export default function AdminFinanceiro() {
     try {
       const [ags, cls, srvs, profs, regras] = await Promise.all([
         fetchAgendamentos({ data: dataStr }),
-        fetchClientes(),
+        fetchClientes({ basico: true }),
         fetchServicos(),
         fetchProfissionais(),
         fetchRegrasComissao(),

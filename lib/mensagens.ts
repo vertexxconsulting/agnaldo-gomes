@@ -6,13 +6,12 @@
  */
 
 import { fetchSystemSettings } from './supabase-queries';
+import { formatarDiaMesBR } from './data-brt';
 
 const STUDIO = 'Agnaldo Gomes Studio';
 
 export function formatarDataBR(iso: string): string {
-  if (!iso) return '';
-  const d = new Date(`${iso.slice(0, 10)}T12:00:00`);
-  return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+  return formatarDiaMesBR(iso);
 }
 
 function primeiroNome(nomeCompleto: string): string {

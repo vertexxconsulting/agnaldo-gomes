@@ -3,20 +3,35 @@ import { getSupabaseServiceClient } from '@/lib/supabase/server';
 import { getWhatsAppBookingUrl } from '@/lib/whatsapp';
 import { criarPixMercadoPagoServer as criarPixMercadoPago } from '@/lib/pagamentos-studio-server';
 import { gerarPixCopiaCola } from '@/lib/noivas';
-import { MOCK_SERVICOS, MOCK_PROFISSIONAIS } from '@/lib/mock-data';
 import { isOriginPermitida } from '@/lib/public-origin';
 import { rateLimitAll, getClientIp, getRateLimitHeaders } from '@/lib/rate-limit';
+import {
+  agoraSaoPaulo, calcularHoraFim, dataValida, ehSolicitacaoPublica,
+  ehSolicitacaoSemHorario, horaParaMinutos, validarHorarioPublico,
+} from '@/lib/agenda-regras';
+import { AgendaErro, checarDisponibilidade, inserirAgendamentosComTrava } from '@/lib/agenda-server';
 
 /**
- * Agendamento público (fase 3 — anti-spam/PII):
+ * Agendamento público (fase 3 anti-spam/PII + fase 5A agenda):
  * - Origin por igualdade de host (sem Origin = 403; ver lib/public-origin).
- * - Rate limit: 30/hora por IP (folga p/ CGNAT de operadora/Wi-Fi do salão)
- *   e 5/hora por telefone. 429 genérico com headers.
+ * - Rate limit: 30/hora por IP e 5/hora por telefone. 429 genérico.
  * - `clienteId` do corpo é IGNORADO: vínculo só pelo telefone, sem
  *   sobrescrever cadastro existente (lib/crm-sync, modo público default).
- * - Captcha: nenhum provedor configurado no projeto (sem Turnstile/
- *   hCaptcha/reCAPTCHA) e nenhuma dependência nova nesta fase —
- *   PENDÊNCIA: avaliar Cloudflare Turnstile se o spam persistir.
+ * - Passo de data oculto (secretaria define data/hora): sem data/hora ou
+ *   com o fictício "hoje 00:00", grava SOLICITAÇÃO (status REQUESTED,
+ *   00:00–00:00, _meta solicitacao_sem_horario) que NÃO ocupa horário,
+ *   não bloqueia slot e não gera 409 na 2ª solicitação do dia. Com
+ *   data/hora reais, valida passado/jornada/dia fechado/conflito/
+ *   bloqueios no servidor (fail-closed: erro na consulta = erro).
+ * - Serviço/profissional inexistente, inativo, fora do app ou sem
+ *   vínculo profissional×serviço = 400 (sem preço/duração padrão, sem
+ *   fallback mock).
+ * - Falha ao salvar = erro real, sem success/ID inventado. Pix de sinal
+ *   de noiva só é gerado DEPOIS de persistir.
+ * - Idempotência: header `Idempotency-Key` ou campo `idempotency_key`
+ *   (mesma chave = mesmo agendamento); solicitação repetida idêntica em
+ *   até 10 min (duplo toque) devolve a original.
+ * - Captcha: nenhum provedor configurado — PENDÊNCIA da fase 3 mantida.
  */
 
 function sanitizeInput(input: string): string {
@@ -25,7 +40,6 @@ function sanitizeInput(input: string): string {
 
 function validatePhone(phone: string): string {
   let cleaned = phone.replace(/\D/g, '');
-  // Se usuário ou navegador enviou com DDI 55 (12 ou 13 dígitos), normaliza removendo o 55
   if (cleaned.startsWith('55') && (cleaned.length === 12 || cleaned.length === 13)) {
     cleaned = cleaned.slice(2);
   }
@@ -43,40 +57,39 @@ function validateEmail(email: string): string {
   return email.toLowerCase().slice(0, 254);
 }
 
+const ehUuid = (v: unknown): v is string =>
+  typeof v === 'string' &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+
 export async function POST(req: Request) {
   if (!isOriginPermitida(req)) {
-    return NextResponse.json(
-      { error: 'Origem não permitida' },
-      { status: 403 }
-    );
+    return NextResponse.json({ error: 'Origem não permitida' }, { status: 403 });
   }
 
   try {
     const supabase = await getSupabaseServiceClient();
     const body = await req.json();
-    const { 
-      servicoId, 
-      profissionalId, 
-      data, 
-      hora, 
-      nome, 
-      telefone, 
-      email,
-      cpf,
-      endereco,
+    const {
+      servicoId, profissionalId, data, hora, nome, telefone, email, cpf, endereco,
       // clienteId do corpo é ignorado de propósito (não confiar no cliente).
     } = body;
+    const idempotencyKey = String(
+      req.headers.get('idempotency-key') || body.idempotency_key || '',
+    ).trim().slice(0, 200) || null;
 
-    if (!servicoId || !profissionalId || !data || !hora || !nome || !telefone) {
+    if (!servicoId || !profissionalId || !nome || !telefone) {
       return NextResponse.json(
-        { error: 'Todos os campos são obrigatórios: servicoId, profissionalId, data, hora, nome, telefone' },
-        { status: 400 }
+        { error: 'Todos os campos são obrigatórios: servicoId, profissionalId, nome, telefone' },
+        { status: 400 },
       );
     }
+    if (!ehUuid(servicoId) || !ehUuid(profissionalId)) {
+      return NextResponse.json({ error: 'Serviço ou profissional inválido.' }, { status: 400 });
+    }
 
-    const nomeSanitizado = sanitizeInput(nome);
-    const telefoneLimpo = validatePhone(telefone);
-    const emailSanitizado = email ? validateEmail(email) : null;
+    const nomeSanitizado = sanitizeInput(String(nome));
+    const telefoneLimpo = validatePhone(String(telefone));
+    const emailSanitizado = email ? validateEmail(String(email)) : null;
 
     const limite = rateLimitAll([
       { identifier: getClientIp(req), config: { maxRequests: 30, windowMs: 60 * 60_000, keyPrefix: 'agendamento:ip' } },
@@ -85,261 +98,283 @@ export async function POST(req: Request) {
     if (!limite.allowed) {
       return NextResponse.json(
         { error: 'Muitas tentativas de agendamento. Aguarde um pouco e tente de novo, ou chame o salão no WhatsApp.' },
-        { status: 429, headers: getRateLimitHeaders(limite) }
+        { status: 429, headers: getRateLimitHeaders(limite) },
       );
     }
 
-    let clienteId: string | undefined;
-
-    // 1. Garantir que o cliente existe no Sistema Mãe (sem duplicar)
-    if (supabase && nomeSanitizado && telefoneLimpo) {
-      try {
-        const { upsertClienteMae } = await import('@/lib/crm-sync');
-        // Modo público (default): vincula pelo telefone sem sobrescrever
-        // nome/CPF/e-mail/endereço já cadastrados; só preenche vazios.
-        const clienteSalvo = await upsertClienteMae({
-          nome: nomeSanitizado,
-          telefone: telefoneLimpo,
-          email: emailSanitizado,
-          cpf: cpf ? sanitizeInput(cpf) : null,
-          endereco: endereco ? sanitizeInput(endereco) : null,
-        });
-        if (clienteSalvo) clienteId = clienteSalvo.id;
-      } catch (err) {
-        console.warn('Fallback CRM cliente:', err);
-      }
+    // 1. Serviço, profissional e vínculo reais do banco (sem mock/default)
+    const [srvRes, profRes, vinculoRes] = await Promise.all([
+      supabase.from('salon_services')
+        .select('id, name, category, price, duration_minutes, active, visible_in_app')
+        .eq('id', servicoId).maybeSingle(),
+      supabase.from('salon_professionals')
+        .select('id, name, active, weekly_schedule')
+        .eq('id', profissionalId).maybeSingle(),
+      supabase.from('salon_professional_services')
+        .select('professional_id')
+        .eq('professional_id', profissionalId)
+        .eq('service_id', servicoId)
+        .maybeSingle(),
+    ]);
+    if (srvRes.error || profRes.error || vinculoRes.error) {
+      console.error('[API Agendamento] Falha ao validar serviço/profissional:',
+        srvRes.error?.message || profRes.error?.message || vinculoRes.error?.message);
+      return NextResponse.json(
+        { error: 'Não foi possível validar o serviço agora. Tente novamente.' },
+        { status: 500 },
+      );
     }
-
-    // 2. Buscar detalhes do serviço e profissional (do Supabase ou Fallback Mock)
-    let servicoNome = 'Serviço do Salão';
-    let servicoCategoria = '';
-    let servicoPreco = 50;
-    let servicoDuracao = 30;
-    let profissionalNome = 'Qualquer Especialista';
-
-    if (supabase) {
-      const [srvRes, profRes] = await Promise.all([
-        supabase.from('salon_services').select('name, category, price, duration_minutes').eq('id', servicoId).maybeSingle(),
-        supabase.from('salon_professionals').select('name').eq('id', profissionalId).maybeSingle()
-      ]);
-      if (srvRes?.data) {
-        servicoNome = srvRes.data.name;
-        servicoCategoria = srvRes.data.category || '';
-        servicoPreco = Number(srvRes.data.price);
-        servicoDuracao = Number(srvRes.data.duration_minutes) || 30;
-      }
-      if (profRes?.data) {
-        profissionalNome = profRes.data.name;
-      }
+    const servico = srvRes.data;
+    const profissional = profRes.data;
+    if (!servico || servico.active === false || servico.visible_in_app === false) {
+      return NextResponse.json({ error: 'Serviço indisponível para agendamento online.' }, { status: 400 });
     }
-
-    // Fallback se não achou no banco
-    if (!servicoNome || servicoNome === 'Serviço do Salão') {
-      const mockSrv = MOCK_SERVICOS.find(s => s.id === servicoId);
-      if (mockSrv) {
-        servicoNome = mockSrv.nome;
-        servicoCategoria = mockSrv.categoria;
-        servicoPreco = mockSrv.preco;
-        servicoDuracao = mockSrv.duracao_min;
-      }
+    if (!profissional || profissional.active === false) {
+      return NextResponse.json({ error: 'Profissional indisponível para agendamento online.' }, { status: 400 });
     }
-    if (!profissionalNome || profissionalNome === 'Qualquer Especialista') {
-      const mockProf = MOCK_PROFISSIONAIS.find(p => p.id === profissionalId);
-      if (mockProf) {
-        profissionalNome = mockProf.nome;
-      }
+    if (!vinculoRes.data) {
+      return NextResponse.json(
+        { error: 'Este profissional não realiza o serviço selecionado.' },
+        { status: 400 },
+      );
     }
-
-    // Calcular hora_fim
-    const dataInicio = new Date(`${data}T${hora}:00`);
-    if (isNaN(dataInicio.getTime())) {
-      return NextResponse.json({ error: 'Data ou hora inválida' }, { status: 400 });
+    const servicoNome = servico.name;
+    const servicoCategoria = servico.category || '';
+    const servicoPreco = Number(servico.price);
+    const servicoDuracao = Number(servico.duration_minutes);
+    if (!Number.isFinite(servicoPreco) || servicoPreco < 0 || !Number.isFinite(servicoDuracao) || servicoDuracao <= 0) {
+      console.error('[API Agendamento] Serviço com preço/duração inválidos:', servicoId);
+      return NextResponse.json(
+        { error: 'Serviço indisponível para agendamento online.' },
+        { status: 400 },
+      );
     }
-    const dataFim = new Date(dataInicio.getTime() + servicoDuracao * 60000);
-    const horaFim = isNaN(dataFim.getTime()) 
-      ? hora 
-      : `${String(dataFim.getHours()).padStart(2, '0')}:${String(dataFim.getMinutes()).padStart(2, '0')}`;
+    const profissionalNome = profissional.name;
 
-    // ── VALIDAÇÃO DE CONFLITO DE HORÁRIO ──
-    // Verifica disponibilidade ANTES de inserir no banco
-    if (supabase) {
-      try {
-        // 1. Conflito com agendamentos existentes (mesmo profissional, mesma data, horário sobreposto, status ativo)
-        const { data: conflitos, error: conflictError } = await supabase
-          .from('salon_appointments')
-          .select('id, date, start_time, end_time, status')
-          .eq('professional_id', profissionalId)
-          .eq('date', data)
-          .in('status', ['PENDING', 'CONFIRMED', 'IN_PROGRESS'])
-          .lt('start_time', horaFim)   // appointment começa antes do nosso fim
-          .gt('end_time', hora);       // appointment termina depois do nosso início
+    // 2. Solicitação sem horário (fluxo atual) x horário real escolhido
+    const solicitacao = ehSolicitacaoPublica(data, hora);
+    const hoje = agoraSaoPaulo().data;
+    let dataAgendamento: string;
+    let horaInicio: string;
+    let horaFim: string;
 
-        if (!conflictError && conflitos && conflitos.length > 0) {
-          return NextResponse.json(
-            { error: 'Horário indisponível', message: 'Este horário já está ocupado. Escolha outro horário.' },
-            { status: 409 }
-          );
-        }
-
-        // 2. Conflito com bloqueios do profissional (férias, folga, intervalo)
-        const { data: bloqueios, error: blockError } = await supabase
-          .from('salon_schedule_blocks')
-          .select('id, start_date, end_date, start_time, end_time, reason')
-          .eq('professional_id', profissionalId)
-          .lte('start_date', data)
-          .gte('end_date', data);
-
-        if (!blockError && bloqueios && bloqueios.length > 0) {
-          // Verificar se algum bloqueio se sobrepõe ao horário solicitado
-          const bloqueiosConflitantes = bloqueios.filter(b => {
-            // Bloqueio de dia inteiro (sem horário específico)
-            if (!b.start_time && !b.end_time) return true;
-            // Bloqueio com horário: verificar sobreposição
-            const blockStart = b.start_time || '00:00';
-            const blockEnd = b.end_time || '23:59';
-            return blockStart < horaFim && blockEnd > hora;
-          });
-
-          if (bloqueiosConflitantes.length > 0) {
-            return NextResponse.json(
-              { error: 'Horário indisponível', message: 'O profissional está com a agenda bloqueada neste horário.' },
-              { status: 409 }
-            );
-          }
-        }
-      } catch (validationErr) {
-        // Se a validação falhar (ex: tabela não existe), logar warning e prosseguir
-        console.warn('[API Agendamento] ⚠️ Validação de conflito falhou, prosseguindo sem validação:', validationErr);
-      }
+    if (solicitacao) {
+      // Data pretendida futura é preservada (ex.: data da noiva); sem
+      // data ou data passada/fictícia, a solicitação é registrada hoje.
+      // 00:00–00:00: duração zero, nunca ocupa slot.
+      dataAgendamento = dataValida(data) && data >= hoje ? data : hoje;
+      horaInicio = '00:00';
+      horaFim = '00:00';
     } else {
-      console.warn('[API Agendamento] ⚠️ Supabase indisponível — pulando validação de conflito de horário');
+      if (!dataValida(data) || horaParaMinutos(String(hora)) === null) {
+        return NextResponse.json({ error: 'Data ou hora inválida' }, { status: 400 });
+      }
+      dataAgendamento = data;
+      horaInicio = String(hora).slice(0, 5);
+      const erroJornada = validarHorarioPublico({
+        data: dataAgendamento,
+        horaInicio,
+        weeklySchedule: profissional.weekly_schedule,
+      });
+      if (erroJornada === 'no_passado') {
+        return NextResponse.json(
+          { error: 'Horário no passado. Escolha uma data e hora futuras.' },
+          { status: 400 },
+        );
+      }
+      if (erroJornada === 'dia_fechado') {
+        return NextResponse.json(
+          { error: 'O salão não atende neste dia. Escolha outra data.' },
+          { status: 400 },
+        );
+      }
+      if (erroJornada) {
+        return NextResponse.json(
+          { error: 'Horário fora do atendimento do profissional. Escolha outro horário.' },
+          { status: 400 },
+        );
+      }
+      horaFim = calcularHoraFim({ horaInicio, duracaoServicoMin: servicoDuracao })!.horaFim;
+
+      // Conflito + bloqueios/férias, fail-closed (erro na consulta = erro)
+      await checarDisponibilidade(supabase, [{
+        data: dataAgendamento,
+        horaInicio,
+        horaFim,
+        profissionaisIds: [profissionalId],
+      }]);
     }
 
-    // 3. Identificar se é Noivas (exige 50% de sinal obrigatório para garantir a data)
-    const isNoiva = servicoCategoria === 'Noivas' || servicoCategoria === 'Dia da Noiva' || servicoNome.toLowerCase().includes('noiva');
+    // 3. Cliente no Sistema Mãe (sem sobrescrever cadastro). Falha aqui
+    // é erro real: sem cliente não há agendamento para fingir sucesso.
+    const { upsertClienteMae } = await import('@/lib/crm-sync');
+    const clienteSalvo = await upsertClienteMae({
+      nome: nomeSanitizado,
+      telefone: telefoneLimpo,
+      email: emailSanitizado,
+      cpf: cpf ? sanitizeInput(String(cpf)) : null,
+      endereco: endereco ? sanitizeInput(String(endereco)) : null,
+    });
+    if (!clienteSalvo?.id) {
+      return NextResponse.json(
+        { error: 'Não foi possível registrar seus dados. Tente novamente ou chame o salão no WhatsApp.' },
+        { status: 500 },
+      );
+    }
+    const clienteId = clienteSalvo.id;
+
+    // 4. Duplo toque na solicitação: idêntica nos últimos 10 min devolve
+    // a original (sem chave explícita; com chave, a RPC/índice resolve).
+    if (solicitacao && !idempotencyKey) {
+      const desde = new Date(Date.now() - 10 * 60_000).toISOString();
+      const { data: recentes, error: erroRecentes } = await supabase
+        .from('salon_appointments')
+        .select('id, status, sub_services, created_at')
+        .eq('customer_id', clienteId)
+        .eq('professional_id', profissionalId)
+        .eq('service_id', servicoId)
+        .eq('date', dataAgendamento)
+        .gte('created_at', desde)
+        .order('created_at', { ascending: false })
+        .limit(5);
+      if (erroRecentes) {
+        console.error('[API Agendamento] Falha na checagem de duplicidade:', erroRecentes.message);
+        return NextResponse.json(
+          { error: 'Não foi possível registrar a solicitação. Tente novamente.' },
+          { status: 500 },
+        );
+      }
+      const duplicada = (recentes || []).find((r: any) => ehSolicitacaoSemHorario(r));
+      if (duplicada) {
+        return NextResponse.json({
+          success: true,
+          id: duplicada.id,
+          solicitacao: true,
+          duplicada: true,
+          servico: servicoNome,
+          profissional: profissionalNome,
+          data: dataAgendamento,
+          hora: null,
+          nome: nomeSanitizado,
+          message: 'Solicitação já registrada. A secretaria entrará em contato para definir data e horário.',
+        });
+      }
+    }
+
+    // 5. Persistir (com trava anti-corrida via RPC quando migrado).
+    // Só depois disso qualquer Pix/WhatsApp é gerado.
+    const isNoiva = servicoCategoria === 'Noivas' || servicoCategoria === 'Dia da Noiva'
+      || servicoNome.toLowerCase().includes('noiva');
     const valorTotal = servicoPreco;
     const valorSinal = isNoiva ? Math.round(valorTotal * 0.5 * 100) / 100 : 0;
 
-    let agendamentoId = `ag-${Date.now()}`;
+    const payload: Record<string, any> = {
+      customer_id: clienteId,
+      professional_id: profissionalId,
+      service_id: servicoId,
+      date: dataAgendamento,
+      start_time: horaInicio,
+      end_time: horaFim,
+      status: solicitacao ? 'REQUESTED' : 'PENDING',
+      channel: 'ONLINE',
+    };
+    if (solicitacao) {
+      payload.sub_services = [{ _meta: true, solicitacao_sem_horario: true, origem: 'publico' }];
+    }
+    if (idempotencyKey) payload.idempotency_key = `publico:${idempotencyKey}`;
 
-    // Salvar no Supabase se disponível
-    if (supabase && clienteId) {
-      try {
-        const { data: agendamento, error: bookingError } = await supabase
-          .from('salon_appointments')
-          .insert({
-            customer_id: clienteId,
-            professional_id: profissionalId,
-            service_id: servicoId,
-            date: data,
-            start_time: hora,
-            end_time: horaFim,
-            status: 'PENDING',
-            channel: 'ONLINE',
-          })
-          .select('id')
-          .single();
+    const { linhas } = await inserirAgendamentosComTrava(supabase, [payload]);
+    const agendamento = linhas[0];
+    const agendamentoId = agendamento.id;
 
-        if (agendamento) {
-          agendamentoId = agendamento.id;
-
-          // Espelhar na tabela específica de Noivas para aparecer no Dashboard "Dia da Noiva"
-          console.log(`[API Agendamento] Verificando isNoiva:`, { isNoiva, servicoCategoria, servicoNome });
-          if (isNoiva) {
-            const { error: brideError } = await supabase.from('salon_bride_appointments').insert({
-              pacote_id: servicoId,
-              nome_noiva: nomeSanitizado,
-              telefone: telefoneLimpo,
-              email: emailSanitizado,
-              data_evento: data,
-              data_agendamento: data,
-              hora: hora,
-              profissional_id: profissionalId,
-              status: 'sinal_pendente',
-              sinal_percentual: 50,
-              observacoes: 'Agendado pelo APP Público. Favor entrar em contato para marcar o teste e detalhes.',
-            });
-            if (brideError) {
-              console.error('[API Agendamento] Falha ao espelhar noiva:', brideError);
-            } else {
-              console.log('[API Agendamento] Espelhado com sucesso na tabela salon_bride_appointments');
-            }
-          }
-
-        } else if (bookingError) {
-          console.warn('Aviso ao criar agendamento no banco:', bookingError);
-        }
-      } catch (err) {
-        console.warn('Erro ao inserir salon_appointments:', err);
+    // Espelho no Dashboard "Dia da Noiva" (o agendamento já persistiu;
+    // falha aqui é registrada e sinalizada, não vira sucesso fingido
+    // nem apaga o que foi salvo).
+    let avisoNoiva: string | undefined;
+    if (isNoiva) {
+      const { error: brideError } = await supabase.from('salon_bride_appointments').insert({
+        pacote_id: servicoId,
+        nome_noiva: nomeSanitizado,
+        telefone: telefoneLimpo,
+        email: emailSanitizado,
+        data_evento: dataAgendamento,
+        data_agendamento: dataAgendamento,
+        hora: horaInicio,
+        profissional_id: profissionalId,
+        status: 'sinal_pendente',
+        sinal_percentual: 50,
+        observacoes: solicitacao
+          ? 'Solicitação pelo APP Público (sem horário definido — secretaria define). Favor entrar em contato para marcar o teste e detalhes.'
+          : 'Agendado pelo APP Público. Favor entrar em contato para marcar o teste e detalhes.',
+      });
+      if (brideError) {
+        console.error('[API Agendamento] Falha ao espelhar noiva:', brideError.message);
+        avisoNoiva = 'Agendamento salvo, mas o espelho no painel de noivas falhou; a secretaria foi sinalizada pelo registro na agenda.';
       }
     }
 
-    // 5. Gerar PIX se for Noiva
+    // 6. Pix do sinal de noiva — só após persistir
     let pixCopiaCola = '';
     let qrcodeBase64 = '';
     let isRealPix = false;
-
     if (isNoiva) {
       try {
         const pixRes = await criarPixMercadoPago(
           valorSinal,
-          `Sinal 50% Noiva - ${nomeSanitizado.slice(0, 30)} - ${agendamentoId.slice(0, 8)}`
+          `Sinal 50% Noiva - ${nomeSanitizado.slice(0, 30)} - ${String(agendamentoId).slice(0, 8)}`,
         );
         pixCopiaCola = pixRes.copia_e_cola;
         qrcodeBase64 = pixRes.qrcode_base64;
         isRealPix = pixRes.real;
       } catch (err) {
         console.warn('Mercado Pago não configurado ou indisponível, gerando PIX padrão:', err);
-        pixCopiaCola = gerarPixCopiaCola(valorSinal, `Sinal Noiva ${agendamentoId.slice(0, 10)}`);
+        pixCopiaCola = gerarPixCopiaCola(valorSinal, `Sinal Noiva ${String(agendamentoId).slice(0, 10)}`);
         isRealPix = false;
       }
     }
 
-    // 6. Buscar o número de WhatsApp cadastrado para o salão
+    // 7. WhatsApp do salão
     let whatsappSalao = process.env.NEXT_PUBLIC_WHATSAPP_PHONE || '5542998271222';
-    if (supabase) {
-      try {
-        const { data: lojaConfig } = await supabase
-          .from('loja_settings')
-          .select('whatsapp_contato')
-          .eq('id', 1)
+    try {
+      const { data: lojaConfig } = await supabase
+        .from('loja_settings')
+        .select('whatsapp_contato')
+        .eq('id', 1)
+        .maybeSingle();
+      if (lojaConfig?.whatsapp_contato?.trim()) {
+        whatsappSalao = lojaConfig.whatsapp_contato.trim();
+      } else {
+        const { data: sysSetting } = await supabase
+          .from('salon_system_settings')
+          .select('value')
+          .in('key', ['whatsapp_contato', 'whatsapp_salao', 'whatsapp_atendimento'])
           .maybeSingle();
-
-        if (lojaConfig?.whatsapp_contato && lojaConfig.whatsapp_contato.trim()) {
-          whatsappSalao = lojaConfig.whatsapp_contato.trim();
-        } else {
-          const { data: sysSetting } = await supabase
-            .from('salon_system_settings')
-            .select('value')
-            .in('key', ['whatsapp_contato', 'whatsapp_salao', 'whatsapp_atendimento'])
-            .maybeSingle();
-          if (sysSetting?.value && sysSetting.value.trim()) {
-            whatsappSalao = sysSetting.value.trim();
-          }
-        }
-      } catch (err) {
-        console.warn('Aviso ao consultar WhatsApp cadastrado para o salão:', err);
+        if (sysSetting?.value?.trim()) whatsappSalao = sysSetting.value.trim();
       }
+    } catch (err) {
+      console.warn('Aviso ao consultar WhatsApp cadastrado para o salão:', err);
     }
 
-    // Gerar URL do WhatsApp direcionando para o número do salão
     const whatsappUrl = getWhatsAppBookingUrl({
       id: agendamentoId,
       cliente: nomeSanitizado,
       telefone: telefoneLimpo,
       servico: servicoNome,
       profissional: profissionalNome,
-      data: new Date(data).toLocaleDateString('pt-BR'),
-      hora: hora,
+      data: solicitacao
+        ? 'A definir pela secretaria'
+        : new Date(`${dataAgendamento}T12:00:00`).toLocaleDateString('pt-BR'),
+      hora: solicitacao ? 'A definir' : horaInicio,
       valor: valorTotal,
       isNoiva,
       valorSinal,
       whatsappDestino: whatsappSalao,
     });
 
-    return NextResponse.json({ 
-      success: true, 
+    return NextResponse.json({
+      success: true,
       id: agendamentoId,
+      solicitacao,
       isNoiva,
       valorTotal,
       valorSinal,
@@ -348,22 +383,26 @@ export async function POST(req: Request) {
       isRealPix,
       servico: servicoNome,
       profissional: profissionalNome,
-      data,
-      hora,
+      data: dataAgendamento,
+      hora: solicitacao ? null : horaInicio,
       nome: nomeSanitizado,
       whatsappUrl,
-      whatsappSalao
+      whatsappSalao,
+      ...(avisoNoiva ? { aviso: avisoNoiva } : {}),
+      ...(solicitacao
+        ? { message: 'Solicitação registrada. A secretaria entrará em contato para definir data e horário.' }
+        : {}),
     });
-
   } catch (error: any) {
+    if (error instanceof AgendaErro) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     console.error('Erro na API de agendamento:', error);
-    // Só mensagens de validação nossas vão para o cliente; erro interno
-    // (Supabase etc.) vira mensagem genérica, sem error.message cru.
     const message = typeof error?.message === 'string' ? error.message : '';
     const isValidacao = message.includes('inválido') || message.includes('inválida');
     return NextResponse.json(
       { error: isValidacao ? message : 'Erro ao processar agendamento. Tente novamente.' },
-      { status: isValidacao ? 400 : 500 }
+      { status: isValidacao ? 400 : 500 },
     );
   }
 }

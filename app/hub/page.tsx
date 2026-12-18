@@ -28,6 +28,7 @@ import { getAllProducts } from '@/lib/shop-queries';
 import type { Cliente, Agendamento, Servico, Profissional, ProdutoEstoque } from '@/lib/gestao-types';
 import { supabase } from '@/lib/supabase';
 import { ROLES, getHubModules, getUserRole, type HubModule, type Role } from '@/lib/auth';
+import { hojeBRT } from '@/lib/data-brt';
 
 interface CursoItem {
   id: string;
@@ -223,7 +224,7 @@ export default function HubCentralPage() {
         const [
           clientes, agendamentos, servicos, profissionais, estoque, shopProducts
         ] = await Promise.all([
-          temModulo('studio') ? fetchClientes().catch(() => []) : vazio,
+          temModulo('studio') ? fetchClientes({ basico: true }).catch(() => []) : vazio,
           temModulo('studio') ? fetchAgendamentos().catch(() => []) : vazio,
           temModulo('studio') ? fetchServicos().catch(() => []) : vazio,
           temModulo('studio') ? fetchProfissionais().catch(() => []) : vazio,
@@ -333,7 +334,7 @@ export default function HubCentralPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authResolved, modulosVisiveis]);
 
-  const hoje = new Date().toISOString().split('T')[0];
+  const hoje = hojeBRT();
   const mesAtual = hoje.slice(0, 7);
   const anoAtual = hoje.slice(0, 4);
 

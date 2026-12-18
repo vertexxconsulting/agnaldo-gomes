@@ -1,5 +1,6 @@
 'use client';
 
+import { hojeBRT } from '@/lib/data-brt';
 import { useState, useEffect, useRef } from 'react';
 import { Search, UserPlus, Edit, Trash2, FileText, ChevronDown, ChevronUp, History, X, MapPin, Sparkles, Plus } from 'lucide-react';
 import { CardGlass } from '@/components/CardGlass';
@@ -356,7 +357,7 @@ export default function ClienteModule() {
         sessoes_utilizadas: 0,
         sessoes_restantes: Number(novoPacoteSessoes),
         valor_total_pago: Number(novoPacoteValor),
-        data_aquisicao: new Date().toISOString().split('T')[0],
+        data_aquisicao: hojeBRT(),
         observacoes: novoPacoteObs || undefined,
         status: 'ATIVO',
       };

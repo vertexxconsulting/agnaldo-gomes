@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { ReportData } from './reports';
+import { formatarMoedaBRL, formatarDataHoraBRT } from './data-brt';
 
 /**
  * Exporta o relatório completo em formato PDF estilizado com padrão visual premium.
@@ -36,9 +37,7 @@ export function exportarRelatorioPDF(data: ReportData) {
   doc.setFontSize(9);
   doc.text(`Relatório Estratégico de Gestão | ${data.tituloPeriodo}`, margin, 18);
 
-  const agora = new Date().toLocaleDateString('pt-BR', { 
-    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' 
-  });
+  const agora = formatarDataHoraBRT();
   doc.setTextColor(200, 200, 200);
   doc.setFontSize(8);
   doc.text(`Emitido em: ${agora}`, pageWidth - margin, 18, { align: 'right' });
@@ -56,10 +55,10 @@ export function exportarRelatorioPDF(data: ReportData) {
   const cardHeight = 18;
 
   const kpis = [
-    { label: 'FATURAMENTO BRUTO', val: `R$ ${data.faturamentoBruto.toFixed(2)}`, color: [16, 185, 129] },
-    { label: 'INSUMOS (RECOMPRA)', val: `R$ ${(data.totalInsumosRecompra || 0).toFixed(2)}`, color: [217, 119, 6] },
-    { label: 'LÍQUIDO S/ INSUMOS', val: `R$ ${(data.faturamentoLiquidoSemInsumos ?? data.faturamentoBruto).toFixed(2)}`, color: corDourado },
-    { label: 'ATENDIMENTOS', val: `${data.totalAtendimentos} (TM R$${data.ticketMedio.toFixed(0)})`, color: [59, 130, 246] },
+    { label: 'FATURAMENTO REALIZADO', val: `${formatarMoedaBRL(data.faturamentoBruto)}`, color: [16, 185, 129] },
+    { label: 'INSUMOS (RECOMPRA)', val: `${formatarMoedaBRL((data.totalInsumosRecompra || 0))}`, color: [217, 119, 6] },
+    { label: 'LÍQUIDO S/ INSUMOS', val: `${formatarMoedaBRL((data.faturamentoLiquidoSemInsumos ?? data.faturamentoBruto))}`, color: corDourado },
+    { label: 'ATENDIMENTOS', val: `${data.totalAtendimentos} (TM ${formatarMoedaBRL(data.ticketMedio)})`, color: [59, 130, 246] },
   ];
 
   kpis.forEach((kpi, idx) => {
@@ -79,13 +78,21 @@ export function exportarRelatorioPDF(data: ReportData) {
     doc.text(kpi.val, cx + 3, y + 13);
   });
 
-  y += cardHeight + 8;
+  y += cardHeight + 4;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(corCinza[0], corCinza[1], corCinza[2]);
+  doc.text(
+    `Realizado = só concluídos. Previsto a realizar: ${formatarMoedaBRL(data.faturamentoPrevisto ?? 0)} (${data.atendimentosPrevistos ?? 0} atend.) · Taxa de conclusão: ${data.taxaConclusao ?? 0}%`,
+    margin, y,
+  );
+  y += 8;
 
   // 2.5 Discriminação de Insumos para Recompra de Estoque
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(corEscuro[0], corEscuro[1], corEscuro[2]);
-  doc.text(`DISCRIMINAÇÃO DE INSUMOS P/ RECOMPRA (SEPARAR DO FINANCEIRO: R$ ${(data.totalInsumosRecompra || 0).toFixed(2)})`, margin, y);
+  doc.text(`DISCRIMINAÇÃO DE INSUMOS P/ RECOMPRA (SEPARAR DO FINANCEIRO: ${formatarMoedaBRL((data.totalInsumosRecompra || 0))})`, margin, y);
   y += 4;
 
   doc.setFillColor(corEscuro[0], corEscuro[1], corEscuro[2]);
@@ -117,7 +124,7 @@ export function exportarRelatorioPDF(data: ReportData) {
       doc.text(`${ins.quantidadeTotal} ${ins.unidade}`, margin + 90, y + 4.2);
       doc.text(`${ins.atendimentos} atend.`, margin + 125, y + 4.2);
       doc.setFont('helvetica', 'bold');
-      doc.text(`R$ ${ins.custoTotalRecompra.toFixed(2)}`, pageWidth - margin - 3, y + 4.2, { align: 'right' });
+      doc.text(`${formatarMoedaBRL(ins.custoTotalRecompra)}`, pageWidth - margin - 3, y + 4.2, { align: 'right' });
       y += 6;
     });
   }
@@ -159,7 +166,7 @@ export function exportarRelatorioPDF(data: ReportData) {
       doc.text(p.nome, margin + 3, y + 4.2);
       doc.text(String(p.atendimentos), margin + 90, y + 4.2);
       doc.setFont('helvetica', 'bold');
-      doc.text(`R$ ${p.faturamento.toFixed(2)}`, pageWidth - margin - 3, y + 4.2, { align: 'right' });
+      doc.text(`${formatarMoedaBRL(p.faturamento)}`, pageWidth - margin - 3, y + 4.2, { align: 'right' });
       y += 6;
     });
   }
@@ -202,7 +209,7 @@ export function exportarRelatorioPDF(data: ReportData) {
       doc.text(String(s.quantidade), margin + 90, y + 4.2);
       doc.text(`${s.porcentagem}%`, margin + 120, y + 4.2);
       doc.setFont('helvetica', 'bold');
-      doc.text(`R$ ${s.faturamento.toFixed(2)}`, pageWidth - margin - 3, y + 4.2, { align: 'right' });
+      doc.text(`${formatarMoedaBRL(s.faturamento)}`, pageWidth - margin - 3, y + 4.2, { align: 'right' });
       y += 6;
     });
   }
@@ -276,7 +283,7 @@ export function exportarRelatorioPDF(data: ReportData) {
     doc.text(item.profissionalNome.slice(0, 20), margin + 130, y + 4.2);
 
     doc.setFont('helvetica', 'bold');
-    doc.text(`R$ ${item.valor.toFixed(2)}`, pageWidth - margin - 3, y + 4.2, { align: 'right' });
+    doc.text(`${formatarMoedaBRL(item.valor)}`, pageWidth - margin - 3, y + 4.2, { align: 'right' });
     y += 6;
   });
 
@@ -292,9 +299,7 @@ export function exportarRelatorioSVG(data: ReportData) {
   const width = 1000;
   const height = 750;
 
-  const agora = new Date().toLocaleDateString('pt-BR', { 
-    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' 
-  });
+  const agora = formatarDataHoraBRT();
 
   // Montar barras dos profissionais em SVG
   const maxFaturamento = Math.max(...data.performanceProfissionais.map(p => p.faturamento), 1);
@@ -305,7 +310,7 @@ export function exportarRelatorioSVG(data: ReportData) {
       <g>
         <text x="50" y="${yPos + 18}" fill="#e2e8f0" font-size="14" font-family="sans-serif" font-weight="600">${p.nome}</text>
         <rect x="220" y="${yPos}" width="${barWidth}" height="24" rx="4" fill="#D4AF37" />
-        <text x="${230 + barWidth}" y="${yPos + 17}" fill="#D4AF37" font-size="13" font-family="sans-serif" font-weight="bold">R$ ${p.faturamento.toFixed(2)} (${p.atendimentos} atend.)</text>
+        <text x="${230 + barWidth}" y="${yPos + 17}" fill="#D4AF37" font-size="13" font-family="sans-serif" font-weight="bold">${formatarMoedaBRL(p.faturamento)} (${p.atendimentos} atend.)</text>
       </g>
     `;
   }).join('');
@@ -317,7 +322,7 @@ export function exportarRelatorioSVG(data: ReportData) {
       <g>
         <text x="580" y="${yPos + 15}" fill="#f8fafc" font-size="13" font-family="sans-serif">${s.nome}</text>
         <text x="820" y="${yPos + 15}" fill="#94a3b8" font-size="13" font-family="sans-serif" text-anchor="middle">${s.quantidade} (${s.porcentagem}%)</text>
-        <text x="940" y="${yPos + 15}" fill="#D4AF37" font-size="13" font-family="sans-serif" font-weight="bold" text-anchor="end">R$ ${s.faturamento.toFixed(2)}</text>
+        <text x="940" y="${yPos + 15}" fill="#D4AF37" font-size="13" font-family="sans-serif" font-weight="bold" text-anchor="end">${formatarMoedaBRL(s.faturamento)}</text>
         <line x1="580" y1="${yPos + 26}" x2="940" y2="${yPos + 26}" stroke="#334155" stroke-dasharray="2 2" />
       </g>
     `;
@@ -351,16 +356,16 @@ export function exportarRelatorioSVG(data: ReportData) {
   <!-- Card 1: Faturamento Bruto -->
   <g transform="translate(50, 130)">
     <rect width="205" height="110" rx="12" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
-    <text x="20" y="32" fill="#94a3b8" font-size="11" font-family="sans-serif" font-weight="bold" letter-spacing="1">FATURAMENTO BRUTO</text>
-    <text x="20" y="75" fill="#D4AF37" font-size="22" font-family="sans-serif" font-weight="900">R$ ${data.faturamentoBruto.toFixed(2)}</text>
-    <text x="20" y="96" fill="#10B981" font-size="10.5" font-family="sans-serif">● Líq. s/ Insumos: R$ ${(data.faturamentoLiquidoSemInsumos ?? data.faturamentoBruto).toFixed(2)}</text>
+    <text x="20" y="32" fill="#94a3b8" font-size="11" font-family="sans-serif" font-weight="bold" letter-spacing="1">FATURAMENTO REALIZADO</text>
+    <text x="20" y="75" fill="#D4AF37" font-size="22" font-family="sans-serif" font-weight="900">${formatarMoedaBRL(data.faturamentoBruto)}</text>
+    <text x="20" y="96" fill="#10B981" font-size="10.5" font-family="sans-serif">● Realizado · Previsto: ${formatarMoedaBRL(data.faturamentoPrevisto ?? 0)}</text>
   </g>
 
   <!-- Card 2: Insumos p/ Recompra -->
   <g transform="translate(280, 130)">
     <rect width="205" height="110" rx="12" fill="#1e293b" stroke="#f59e0b" stroke-width="1.5"/>
     <text x="20" y="32" fill="#fbbf24" font-size="11" font-family="sans-serif" font-weight="bold" letter-spacing="1">INSUMOS (RECOMPRA)</text>
-    <text x="20" y="75" fill="#f59e0b" font-size="22" font-family="sans-serif" font-weight="900">R$ ${(data.totalInsumosRecompra || 0).toFixed(2)}</text>
+    <text x="20" y="75" fill="#f59e0b" font-size="22" font-family="sans-serif" font-weight="900">${formatarMoedaBRL((data.totalInsumosRecompra || 0))}</text>
     <text x="20" y="96" fill="#fde68a" font-size="10.5" font-family="sans-serif">● Separar p/ repor estoque</text>
   </g>
 
@@ -369,7 +374,7 @@ export function exportarRelatorioSVG(data: ReportData) {
     <rect width="205" height="110" rx="12" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
     <text x="20" y="32" fill="#94a3b8" font-size="11" font-family="sans-serif" font-weight="bold" letter-spacing="1">ATENDIMENTOS</text>
     <text x="20" y="75" fill="#f8fafc" font-size="24" font-family="sans-serif" font-weight="900">${data.totalAtendimentos}</text>
-    <text x="20" y="96" fill="#38bdf8" font-size="10.5" font-family="sans-serif">● Ticket Médio: R$ ${data.ticketMedio.toFixed(2)}</text>
+    <text x="20" y="96" fill="#38bdf8" font-size="10.5" font-family="sans-serif">● Ticket Médio: ${formatarMoedaBRL(data.ticketMedio)}</text>
   </g>
 
   <!-- Card 4: Cancelamentos -->

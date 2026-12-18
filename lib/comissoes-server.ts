@@ -49,6 +49,7 @@
  * antigo ('venda-balcao-<timestamp>') nunca gravava: não é UUID nem existe em
  * salon_appointments (FK) — e o pct 0 retornava ok sem criar.
  */
+import { hojeBRT, somarDias } from './data-brt';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
 
 export const PCT_COMISSAO_PRODUTO_PADRAO = 10;
@@ -139,21 +140,26 @@ function montarParcelas(params: {
 }) {
   const { commissionId, totalComissao, numParcelas, metodo, dataBase, taxa } = params;
   const valorParcela = round2(totalComissao / numParcelas);
-  const base = new Date(`${dataBase}T12:00:00`);
   const noteTaxa = taxa.valorTaxa > 0
     ? `Taxa ${taxa.regraNome} (${taxa.feePercentage}% = -${taxa.valorTaxa.toFixed(2)}) registrada, sem dedução da base (serviço − insumos)`
     : null;
   const finalNote = [params.notes, noteTaxa].filter(Boolean).join(' | ') || null;
 
   return Array.from({ length: numParcelas }, (_, i) => {
-    const due = new Date(base);
+    // Datas só-dia em BRT/texto puro (fase 5): sem virar o dia pelo UTC.
+    let dueDate = dataBase;
     if (metodo === 'CREDITO') {
       const dias = taxa.daysToReceive > 0 ? taxa.daysToReceive : 30;
-      due.setDate(due.getDate() + dias * (i + 1));
+      dueDate = somarDias(dataBase, dias * (i + 1));
     } else if (metodo === 'DEBITO' || metodo === 'BOLETO') {
-      due.setDate(due.getDate() + taxa.daysToReceive);
+      dueDate = somarDias(dataBase, taxa.daysToReceive);
     } else if (i > 0) {
-      due.setMonth(due.getMonth() + i);
+      const [ano, mes, dia] = dataBase.split('-').map(Number);
+      const totalMes = (mes - 1) + i;
+      const anoAlvo = ano + Math.floor(totalMes / 12);
+      const mesAlvo = (totalMes % 12) + 1;
+      const ultimoDia = new Date(Date.UTC(anoAlvo, mesAlvo, 0)).getUTCDate();
+      dueDate = `${anoAlvo}-${String(mesAlvo).padStart(2, '0')}-${String(Math.min(dia, ultimoDia)).padStart(2, '0')}`;
     }
     return {
       commission_id: commissionId,
@@ -161,7 +167,7 @@ function montarParcelas(params: {
       amount: i === numParcelas - 1
         ? round2(totalComissao - valorParcela * (numParcelas - 1))
         : valorParcela,
-      due_date: due.toISOString().split('T')[0],
+      due_date: dueDate,
       status: 'PENDING',
       notes: finalNote,
     };
@@ -587,7 +593,7 @@ async function calcularComissoesAgendamento(admin: Admin, appointmentId: string)
     envolvidos,
     metodo,
     numParcelas: metodo === 'CREDITO' ? Math.max(1, num(appt.installments, 1)) : 1,
-    dataBase: String(appt.date || new Date().toISOString().split('T')[0]).slice(0, 10),
+    dataBase: String(appt.date || hojeBRT()).slice(0, 10),
     totalAmount,
     custoInsumos,
     totalProdutos,
@@ -749,7 +755,7 @@ export async function criarComissaoBalcaoServer(params: {
     totalComissao,
     metodo,
     numParcelas,
-    dataBase: new Date().toISOString().split('T')[0],
+    dataBase: hojeBRT(),
     taxa,
     notes,
   });
@@ -791,7 +797,7 @@ export async function criarValeSaqueServer(params: {
     totalComissao: -valorAbs,
     metodo,
     numParcelas: 1,
-    dataBase: new Date().toISOString().split('T')[0],
+    dataBase: hojeBRT(),
     taxa: { regraNome: null, feePercentage: 0, valorTaxa: 0, daysToReceive: 0 },
     notes: params.observacoes ? `VALE/SAQUE: ${params.observacoes}` : 'VALE/SAQUE',
   });

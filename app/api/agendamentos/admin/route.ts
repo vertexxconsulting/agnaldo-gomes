@@ -1,14 +1,16 @@
 import { NextResponse } from 'next/server';
 import { requireModulePermission, getMeuProfissionalId } from '@/lib/api-auth';
+import {
+  agoraSaoPaulo, auxiliaresDoAgendamento as auxiliaresRegra, calcularHoraFim,
+  dataValida, ehSolicitacaoSemHorario, horaParaMinutos, metaDoAgendamento,
+  statusParaDb, statusTerminal, transicaoValida, STATUS_OCUPAM_HORARIO,
+} from '@/lib/agenda-regras';
+import { AgendaErro, checarDisponibilidade, inserirAgendamentosComTrava } from '@/lib/agenda-server';
 
 // Matriz agenda: secretária/gestão com agenda=write mexem em todos;
 // profissional/auxiliar só nos próprios atendimentos (titular ou auxiliar,
 // via assistant_ids ou _meta.auxiliares_ids em sub_services).
-function auxiliaresDoAgendamento(app: any): string[] {
-  if (Array.isArray(app?.assistant_ids)) return app.assistant_ids;
-  const meta = Array.isArray(app?.sub_services) ? app.sub_services.find((x: any) => x?._meta) : null;
-  return Array.isArray(meta?.auxiliares_ids) ? meta.auxiliares_ids : [];
-}
+const auxiliaresDoAgendamento = auxiliaresRegra;
 
 function ehDonoDoAgendamento(app: any, meuId: string | null): boolean {
   if (!meuId || !app) return false;
@@ -48,6 +50,8 @@ export async function GET(req: Request) {
     const profissional_id = searchParams.get('profissional_id');
     const cliente_id = searchParams.get('cliente_id');
     const futuros_de = searchParams.get('futuros_de');
+    const data_inicio = searchParams.get('data_inicio');
+    const data_fim = searchParams.get('data_fim');
 
     if (id) {
       const { data: item, error: errItem } = await supabase
@@ -81,16 +85,25 @@ export async function GET(req: Request) {
     }
 
     if (data) query = query.eq('date', data);
+    if (data_inicio) query = query.gte('date', data_inicio);
+    if (data_fim) query = query.lte('date', data_fim);
     if (profissional_id) query = query.eq('professional_id', profissional_id);
     if (cliente_id) query = query.eq('customer_id', cliente_id);
     if (futuros_de) {
       query = query.gt('date', futuros_de).not('status', 'in', '("CANCELLED","COMPLETED")');
     }
 
-    const { data: agendamentos, error } = await query;
-    if (error) {
-      console.error('[api/agendamentos/admin] Erro ao buscar agendamentos:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+    // Pagina até o fim do período (fase 5): sem isso o PostgREST corta
+    // em 1000 linhas e o histórico some da tela sem avisar.
+    const agendamentos: any[] = [];
+    for (let from = 0; ; from += 1000) {
+      const { data: lote, error } = await query.range(from, from + 999);
+      if (error) {
+        console.error('[api/agendamentos/admin] Erro ao buscar agendamentos:', error);
+        return NextResponse.json({ error: error.message }, { status: 500 });
+      }
+      agendamentos.push(...(lote ?? []));
+      if (!lote || lote.length < 1000) break;
     }
 
     const lista = restrito
@@ -103,17 +116,109 @@ export async function GET(req: Request) {
   }
 }
 
-function timeToMinutes(t: string | null | undefined): number {
-  if (!t) return 0;
-  const clean = String(t).trim();
-  const [h, m] = clean.slice(0, 5).split(':').map(Number);
-  return (h || 0) * 60 + (m || 0);
+/**
+ * Escrita da agenda (fase 5A):
+ * - Retroativo e fora da jornada/dia fechado: só gestão/secretaria
+ *   (agenda=write). Profissional/auxiliar restrito não lança no passado.
+ *   Público nunca (validação na rota pública).
+ * - Encaixe preservado: conflito com outro agendamento vira
+ *   allow_overlap automaticamente (titular e auxiliares), sem 409 para
+ *   a secretaria. Bloqueio/férias NÃO é furado pelo encaixe automático:
+ *   409, salvo forcar_bloqueio=true explícito da gestão.
+ * - hora_fim calculada no servidor (início exato fora da grade livre;
+ *   duracao_min da gestão > hora_fim informada > serviço+sub-serviços).
+ * - Idempotência: header Idempotency-Key ou idempotency_key no corpo;
+ *   recorrência gera uma chave por ocorrência (chave:data), retry não
+ *   duplica as 24 projeções.
+ * - Status: transições validadas; CANCELLED/COMPLETED não ressuscitam.
+ */
+
+const ehUuid = (v: unknown): v is string =>
+  typeof v === 'string' &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+
+function idsSubServicos(subServicos: any): string[] {
+  if (!Array.isArray(subServicos)) return [];
+  return subServicos
+    .filter((s: any) => !s?._meta)
+    .map((s: any) => (typeof s === 'string' ? s : s?.id))
+    .filter((id: any) => typeof id === 'string' && id.trim() !== '');
 }
 
-function appointmentAllowsOverlap(app: any): boolean {
-  if (app?.allow_overlap === true) return true;
-  if (Array.isArray(app?.sub_services) && app.sub_services.some((s: any) => s?._meta && s?.allow_overlap)) return true;
-  return false;
+/** Duração serviço+subs validando existência. AgendaErro 400 se faltar. */
+async function duracaoServicos(supabase: any, servicoId: string, subIds: string[]): Promise<number> {
+  const ids = [...new Set([servicoId, ...subIds])];
+  const { data, error } = await supabase
+    .from('salon_services')
+    .select('id, duration_minutes')
+    .in('id', ids);
+  if (error) {
+    console.error('[api/agendamentos/admin] Falha ao buscar serviços:', error.message);
+    throw new AgendaErro('Não foi possível validar o serviço. Tente novamente.', 500);
+  }
+  const porId = new Map<string, number>((data || []).map((s: any) => [s.id, Number(s.duration_minutes) || 0]));
+  if (!porId.has(servicoId)) throw new AgendaErro('Serviço não encontrado.', 400);
+  const faltando = subIds.filter((id) => !porId.has(id));
+  if (faltando.length > 0) throw new AgendaErro('Sub-serviço não encontrado.', 400);
+  return ids.reduce((acc, id) => acc + (porId.get(id) || 0), 0)
+    + subIds.filter((id) => id === servicoId).length * (porId.get(servicoId) || 0);
+}
+
+async function validarExistencia(
+  supabase: any,
+  checks: Array<{ tabela: string; id: string; rotulo: string }>,
+): Promise<void> {
+  for (const c of checks) {
+    const { data, error } = await supabase.from(c.tabela).select('id').eq('id', c.id).maybeSingle();
+    if (error) {
+      console.error(`[api/agendamentos/admin] Falha ao validar ${c.rotulo}:`, error.message);
+      throw new AgendaErro('Não foi possível validar os dados. Tente novamente.', 500);
+    }
+    if (!data) throw new AgendaErro(`${c.rotulo} não encontrado(a).`, 400);
+  }
+}
+
+function montarMeta(params: {
+  metaExistente?: Record<string, any> | null;
+  allowOverlap?: boolean;
+  auxiliaresIds?: string[];
+  solicitacao?: boolean;
+  duracaoRealMin?: number | null;
+}): Record<string, any> {
+  const meta: Record<string, any> = { ...(params.metaExistente || {}), _meta: true };
+  if (params.allowOverlap !== undefined) meta.allow_overlap = params.allowOverlap;
+  if (params.auxiliaresIds !== undefined) meta.auxiliares_ids = params.auxiliaresIds;
+  if (params.solicitacao !== undefined) {
+    if (params.solicitacao) meta.solicitacao_sem_horario = true;
+    else delete meta.solicitacao_sem_horario;
+  }
+  if (params.duracaoRealMin) meta.duracao_real_min = params.duracaoRealMin;
+  return meta;
+}
+
+function datasRecorrencia(
+  dataBase: string, recurrenceType: string, customDay: number | null,
+): string[] {
+  const max = recurrenceType === 'WEEKLY' ? 24
+    : recurrenceType === 'BIWEEKLY' ? 12 : 6;
+  const [ano, mes, dia] = dataBase.split('-').map(Number);
+  const datas: string[] = [];
+  for (let i = 0; i < max; i++) {
+    let d: Date;
+    if (recurrenceType === 'WEEKLY') d = new Date(Date.UTC(ano, mes - 1, dia + 7 * i, 12));
+    else if (recurrenceType === 'BIWEEKLY') d = new Date(Date.UTC(ano, mes - 1, dia + 14 * i, 12));
+    else {
+      // Mensal/custom com clamp: dia 31 em mês curto cai no último dia,
+      // sem transbordar para o mês seguinte.
+      const alvo = recurrenceType === 'CUSTOM' && customDay ? customDay : dia;
+      const ultimoDia = new Date(Date.UTC(ano, mes - 1 + i + 1, 0)).getUTCDate();
+      d = new Date(Date.UTC(ano, mes - 1 + i, Math.min(alvo, ultimoDia), 12));
+    }
+    // Evita domingo(0) e segunda(1) movendo para terça (regra atual)
+    while (d.getUTCDay() === 0 || d.getUTCDay() === 1) d.setUTCDate(d.getUTCDate() + 1);
+    datas.push(d.toISOString().slice(0, 10));
+  }
+  return datas;
 }
 
 export async function POST(req: Request) {
@@ -123,290 +228,167 @@ export async function POST(req: Request) {
   try {
     const supabase = await getSupabaseServiceClient();
     const body = await req.json();
-    const { 
-      cliente_id, 
-      profissional_id, 
-      servico_id, 
-      sub_servicos, 
-      auxiliares_ids,
-      data, 
-      hora_inicio, 
-      hora_fim, 
-      status, 
-      canal, 
-      is_fixed, 
-      recurrence_type, 
-      recurrence_custom_day, 
-      allow_overlap 
+    const {
+      cliente_id, profissional_id, servico_id, sub_servicos, auxiliares_ids,
+      data, hora_inicio, hora_fim, duracao_min, status, canal, is_fixed,
+      recurrence_type, recurrence_custom_day, allow_overlap, forcar_bloqueio,
     } = body;
+    const idempotencyKey = String(
+      req.headers.get('idempotency-key') || body.idempotency_key || '',
+    ).trim().slice(0, 200) || null;
 
     if (!cliente_id || !profissional_id || !servico_id || !data || !hora_inicio) {
       return NextResponse.json({ error: 'Todos os campos obrigatórios devem ser preenchidos.' }, { status: 400 });
     }
+    if (!ehUuid(cliente_id) || !ehUuid(profissional_id) || !ehUuid(servico_id)) {
+      return NextResponse.json({ error: 'Cliente, profissional ou serviço inválido.' }, { status: 400 });
+    }
+    if (!dataValida(data) || horaParaMinutos(String(hora_inicio)) === null) {
+      return NextResponse.json({ error: 'Data ou hora inválida.' }, { status: 400 });
+    }
+    const auxiliares: string[] = Array.isArray(auxiliares_ids)
+      ? [...new Set(auxiliares_ids.filter(ehUuid))]
+      : [];
+    if (Array.isArray(auxiliares_ids) && auxiliares.length !== auxiliares_ids.length) {
+      return NextResponse.json({ error: 'Auxiliar inválido.' }, { status: 400 });
+    }
 
-    if (restrito && profissional_id !== meuId &&
-        !(Array.isArray(auxiliares_ids) && auxiliares_ids.includes(meuId))) {
+    if (restrito && profissional_id !== meuId && !auxiliares.includes(meuId as string)) {
       return negadoAgenda();
     }
 
-    const canalDb = (canal === 'online' || canal === 'ONLINE') ? 'ONLINE' : 'RECEPTION';
-    
-    let statusDb = 'CONFIRMED';
-    const statusClean = String(status || '').toLowerCase();
-    if (statusClean === 'pendente' || statusClean === 'pending') statusDb = 'PENDING';
-    else if (statusClean === 'em_atendimento' || statusClean === 'in_progress') statusDb = 'IN_PROGRESS';
-    else if (statusClean === 'concluido' || statusClean === 'completed') statusDb = 'COMPLETED';
-    else if (statusClean === 'cancelado' || statusClean === 'cancelled') statusDb = 'CANCELLED';
-    else if (statusClean === 'no_show') statusDb = 'NO_SHOW';
-
-    let subServicesFiltered =
-      Array.isArray(sub_servicos) && sub_servicos.length > 0
-        ? sub_servicos.filter((sub: any) =>
-            typeof sub === 'string' ? sub.trim() !== '' : sub.id?.trim() !== ''
-          )
-        : [];
-
-    const metaObj: Record<string, any> = { _meta: true };
-    if (allow_overlap) metaObj.allow_overlap = true;
-    if (Array.isArray(auxiliares_ids) && auxiliares_ids.length > 0) {
-      metaObj.auxiliares_ids = auxiliares_ids;
+    const statusDb = status === undefined || status === null || status === ''
+      ? 'CONFIRMED'
+      : statusParaDb(status);
+    if (!statusDb) {
+      return NextResponse.json({ error: 'Status inválido.' }, { status: 400 });
     }
-    
-    if (allow_overlap || (Array.isArray(auxiliares_ids) && auxiliares_ids.length > 0)) {
-      subServicesFiltered = [...subServicesFiltered.filter((s: any) => !s?._meta), metaObj];
-    }
+    const solicitacao = statusDb === 'REQUESTED';
 
-    interface AppointmentPayload {
-      customer_id: string;
-      professional_id: string;
-      service_id: string;
-      date: string;
-      start_time: string;
-      end_time: string;
-      status: string;
-      channel: string;
-      is_fixed: boolean;
-      recurrence_type: string | null;
-      recurrence_custom_day: number | null;
-      sub_services?: any[];
-      allow_overlap?: boolean;
-      assistant_ids?: string[];
-    }
-
-    let calculatedHoraFim = hora_fim;
-    if (!calculatedHoraFim || calculatedHoraFim <= hora_inicio) {
-      try {
-        const { data: srvData } = await supabase
-          .from('salon_services')
-          .select('duration_minutes')
-          .eq('id', servico_id)
-          .maybeSingle();
-        let totalMins = Number(srvData?.duration_minutes) || 60;
-        if (subServicesFiltered.length > 0) {
-          const subIds = subServicesFiltered.filter((s: any) => !s?._meta).map((s: any) => typeof s === 'string' ? s : s.id);
-          const { data: subsData } = await supabase
-            .from('salon_services')
-            .select('duration_minutes')
-            .in('id', subIds);
-          if (subsData && subsData.length > 0) {
-            totalMins += subsData.reduce((acc: number, cur: any) => acc + (Number(cur.duration_minutes) || 0), 0);
-          }
-        }
-        const [h, m] = hora_inicio.split(':').map(Number);
-        const endD = new Date(2000, 0, 1, h, m + totalMins);
-        calculatedHoraFim = `${String(endD.getHours()).padStart(2, '0')}:${String(endD.getMinutes()).padStart(2, '0')}`;
-      } catch {
-        calculatedHoraFim = hora_fim || hora_inicio;
+    // Retroativo: só gestão/secretaria (agenda=write, não restrito)
+    if (restrito && !solicitacao) {
+      const agora = agoraSaoPaulo();
+      const inicioMin = horaParaMinutos(String(hora_inicio)) ?? 0;
+      if (data < agora.data || (data === agora.data && inicioMin < agora.minutos)) {
+        return NextResponse.json(
+          { error: 'Lançamento retroativo é restrito à gestão/secretaria.' },
+          { status: 403 },
+        );
       }
     }
 
-    const payloads: AppointmentPayload[] = [];
-    const firstPayload: AppointmentPayload = {
-      customer_id: cliente_id,
-      professional_id: profissional_id,
-      service_id: servico_id,
-      date: data,
-      start_time: hora_inicio,
-      end_time: calculatedHoraFim || hora_inicio,
-      status: statusDb,
-      channel: canalDb,
-      is_fixed: is_fixed || false,
-      recurrence_type: recurrence_type || null,
-      recurrence_custom_day: recurrence_custom_day ? parseInt(recurrence_custom_day) : null,
-      allow_overlap: Boolean(allow_overlap),
-    };
+    const subIds = idsSubServicos(sub_servicos);
+    await validarExistencia(supabase, [
+      { tabela: 'salon_customers', id: cliente_id, rotulo: 'Cliente' },
+      { tabela: 'salon_professionals', id: profissional_id, rotulo: 'Profissional' },
+      ...auxiliares.map((id) => ({ tabela: 'salon_professionals', id, rotulo: 'Auxiliar' })),
+    ]);
+    const duracaoServico = await duracaoServicos(supabase, servico_id, subIds);
 
-    if (Array.isArray(auxiliares_ids) && auxiliares_ids.length > 0) {
-      firstPayload.assistant_ids = auxiliares_ids;
-    }
+    const horaInicio = solicitacao ? '00:00' : String(hora_inicio).slice(0, 5);
+    const fimCalc = solicitacao
+      ? { horaFim: '00:00', duracaoMin: 0, viraMeiaNoite: false }
+      : calcularHoraFim({
+          horaInicio,
+          duracaoServicoMin: duracaoServico,
+          duracaoInformadaMin: duracao_min ? Number(duracao_min) : null,
+          horaFimInformada: hora_fim || null,
+        })!;
 
-    // sub_services: só inclui se houver valores
-    if (subServicesFiltered.length > 0) {
-      firstPayload.sub_services = subServicesFiltered;
-    }
+    const recorrente = Boolean(is_fixed && recurrence_type);
+    const datas = recorrente
+      ? datasRecorrencia(data, String(recurrence_type), recurrence_custom_day ? parseInt(recurrence_custom_day) : null)
+      : [data];
+    const profissionaisIds = [profissional_id, ...auxiliares];
 
-    payloads.push(firstPayload);
+    // Bloqueio/férias: 409 (encaixe automático não fura). Conflito com
+    // agendamento: encaixe automático preservado.
+    const { conflitantes } = solicitacao
+      ? { conflitantes: [] as any[] }
+      : await checarDisponibilidade(
+          supabase,
+          datas.map((d) => ({
+            data: d, horaInicio, horaFim: fimCalc.horaFim, profissionaisIds,
+          })),
+          { permitirSobreposicao: true, forcarBloqueio: forcar_bloqueio === true },
+        );
+    const datasComConflito = new Set(conflitantes.map((c: any) => c.date));
 
-    // Geração das recorrências
-    if (is_fixed && recurrence_type) {
-      let maxOccurrences = 1;
-      if (recurrence_type === 'WEEKLY') maxOccurrences = 24; // ~6 meses
-      else if (recurrence_type === 'BIWEEKLY') maxOccurrences = 12; // ~6 meses
-      else if (recurrence_type === 'MONTHLY' || recurrence_type === 'CUSTOM') maxOccurrences = 6; // 6 meses
+    const subServicosLimpos = Array.isArray(sub_servicos)
+      ? sub_servicos.filter((s: any) => !s?._meta && (typeof s === 'string' ? s.trim() !== '' : s?.id?.trim() !== ''))
+      : [];
 
-      // O objeto Date lida com fuso horário da máquina (vamos usar T12:00 para evitar problemas)
-      let baseDate = new Date(data + 'T12:00:00');
-
-      for (let i = 1; i < maxOccurrences; i++) {
-        let nextDate = new Date(baseDate);
-        if (recurrence_type === 'WEEKLY') {
-          nextDate.setDate(nextDate.getDate() + 7 * i);
-        } else if (recurrence_type === 'BIWEEKLY') {
-          nextDate.setDate(nextDate.getDate() + 14 * i);
-        } else if (recurrence_type === 'MONTHLY') {
-          nextDate.setMonth(nextDate.getMonth() + i);
-        } else if (recurrence_type === 'CUSTOM') {
-          let customDay = parseInt(recurrence_custom_day);
-          nextDate.setMonth(nextDate.getMonth() + i);
-          const d = new Date(nextDate.getFullYear(), nextDate.getMonth() + 1, 0).getDate();
-          nextDate.setDate(Math.min(customDay, d));
-        }
-
-        // Evita domingo(0) e segunda(1) movendo para terça
-        while (nextDate.getDay() === 0 || nextDate.getDay() === 1) {
-          nextDate.setDate(nextDate.getDate() + 1);
-        }
-
-        payloads.push({
-          ...firstPayload,
-          date: nextDate.toISOString().split('T')[0]
-        });
-      }
-    }
-
-    // 1. VALIDAÇÃO DE CONFLITO PARA TODAS AS DATAS GERADAS (TITULAR + AUXILIARES)
-    const profsToCheck = [profissional_id, ...(Array.isArray(auxiliares_ids) ? auxiliares_ids : [])];
-    const datesToCheck = payloads.map(p => p.date);
-    const { data: allConflicts } = await supabase
-      .from('salon_appointments')
-      .select('*')
-      .in('date', datesToCheck)
-      .neq('status', 'CANCELLED');
-
-    // Mapeia os payloads e detecta sobreposição usando minutos exatos (evitando conflitos falsos por causa de segundos na string)
-    // Na gestão/recepção/meu-painel, se houver invasão ou sobreposição com cliente na cadeira/agenda,
-    // adicionamos automaticamente como encaixe (allow_overlap: true) tanto no novo agendamento quanto no existente.
-    const existingIdsToMarkOverlap = new Set<string>();
-    const payloadsToInsert = payloads.map(p => {
-      const conflictsForDate = allConflicts?.filter((c: any) => {
-        if (c.date !== p.date) return false;
-        const cAuxiliares = Array.isArray(c.assistant_ids) 
-          ? c.assistant_ids 
-          : (Array.isArray(c.sub_services) ? (c.sub_services.find((s: any) => s?._meta)?.auxiliares_ids || []) : []);
-        const cAllProfs = [c.professional_id, ...cAuxiliares];
-        return profsToCheck.some(pid => cAllProfs.includes(pid));
-      }) || [];
-
-      const overlappingApps = conflictsForDate.filter((app: any) => {
-        const startA = timeToMinutes(p.start_time);
-        const endA = timeToMinutes(p.end_time);
-        const startB = timeToMinutes(app.start_time);
-        const endB = timeToMinutes(app.end_time);
-        return startA < endB && endA > startB;
+    const payloads = datas.map((d) => {
+      const encaixe = Boolean(allow_overlap) || datasComConflito.has(d);
+      const meta = montarMeta({
+        allowOverlap: encaixe,
+        auxiliaresIds: auxiliares.length > 0 ? auxiliares : undefined,
+        solicitacao: solicitacao ? true : undefined,
+        duracaoRealMin: fimCalc.viraMeiaNoite ? fimCalc.duracaoMin : null,
       });
-
-      const hasOverlap = overlappingApps.length > 0;
-      if (hasOverlap) {
-        overlappingApps.forEach((app: any) => {
-          if (app?.id && !appointmentAllowsOverlap(app)) {
-            existingIdsToMarkOverlap.add(app.id);
-          }
-        });
+      const payload: Record<string, any> = {
+        customer_id: cliente_id,
+        professional_id: profissional_id,
+        service_id: servico_id,
+        date: d,
+        start_time: horaInicio,
+        end_time: fimCalc.horaFim,
+        status: statusDb,
+        channel: (canal === 'online' || canal === 'ONLINE') ? 'ONLINE' : 'RECEPTION',
+        is_fixed: Boolean(is_fixed),
+        recurrence_type: recurrence_type || null,
+        recurrence_custom_day: recurrence_custom_day ? parseInt(recurrence_custom_day) : null,
+        allow_overlap: encaixe,
+        sub_services: [...subServicosLimpos, meta],
+      };
+      if (auxiliares.length > 0) payload.assistant_ids = auxiliares;
+      if (idempotencyKey) {
+        payload.idempotency_key = recorrente ? `admin:${idempotencyKey}:${d}` : `admin:${idempotencyKey}`;
       }
-
-      if (hasOverlap || p.allow_overlap || allow_overlap) {
-        const currentSubs = Array.isArray(p.sub_services) ? [...p.sub_services] : [];
-        const existingMeta = currentSubs.find((s: any) => s?._meta) || { _meta: true };
-        const updatedMeta = { ...existingMeta, _meta: true, allow_overlap: true };
-        const updatedSubs = [...currentSubs.filter((s: any) => !s?._meta), updatedMeta];
-        return {
-          ...p,
-          allow_overlap: true,
-          sub_services: updatedSubs,
-        };
-      }
-      return p;
+      return payload;
     });
 
-    // Se o novo agendamento sobrepôs algum atendimento existente (ex: cliente já na cadeira),
-    // atualiza o atendimento existente para também constar com encaixe/sobreposição liberada
-    if (existingIdsToMarkOverlap.size > 0) {
-      for (const conflictId of existingIdsToMarkOverlap) {
-        const targetConflict = allConflicts?.find((c: any) => c.id === conflictId);
-        if (targetConflict) {
-          const cSubs = Array.isArray(targetConflict.sub_services) ? [...targetConflict.sub_services] : [];
-          const cMeta = cSubs.find((s: any) => s?._meta) || { _meta: true };
-          const nextSubs = [...cSubs.filter((s: any) => !s?._meta), { ...cMeta, _meta: true, allow_overlap: true }];
-          await supabase
-            .from('salon_appointments')
-            .update({ allow_overlap: true, sub_services: nextSubs })
-            .eq('id', conflictId);
-        }
+    const { linhas, jaExistia } = await inserirAgendamentosComTrava(supabase, payloads, {
+      permitirSobreposicao: true,
+      forcarBloqueio: forcar_bloqueio === true,
+    });
+
+    // Existentes sobrepostos também constam como encaixe (comportamento
+    // atual); falha aqui não desfaz a criação, mas é sinalizada.
+    let aviso: string | undefined;
+    const idsMarcar = [...new Set(conflitantes.map((c: any) => c.id).filter(Boolean))];
+    for (const conflito of conflitantes) {
+      if (!idsMarcar.includes(conflito.id)) continue;
+      idsMarcar.splice(idsMarcar.indexOf(conflito.id), 1);
+      const meta = montarMeta({ metaExistente: metaDoAgendamento(conflito), allowOverlap: true });
+      const subs = [
+        ...(Array.isArray(conflito.sub_services) ? conflito.sub_services.filter((s: any) => !s?._meta) : []),
+        meta,
+      ];
+      const { error: erroMarcar } = await supabase
+        .from('salon_appointments')
+        .update({ allow_overlap: true, sub_services: subs })
+        .eq('id', conflito.id);
+      if (erroMarcar) {
+        console.error('[api/agendamentos/admin] Falha ao marcar encaixe no existente:', erroMarcar.message);
+        aviso = 'Agendamento salvo; não foi possível marcar o encaixe no atendimento sobreposto.';
       }
     }
 
-    let agendamentosResult: any = null;
-    const { data: agendamentos, error } = await supabase
-      .from('salon_appointments')
-      .insert(payloadsToInsert)
-      .select('*');
-
-    if (error) {
-      if (error.message?.includes('sub_services') || error.message?.includes('allow_overlap') || error.message?.includes('assistant_ids')) {
-        const cleanPayloads = payloadsToInsert.map(p => {
-          const cp: any = { ...p };
-          if (error.message?.includes('sub_services')) delete cp.sub_services;
-          if (error.message?.includes('allow_overlap')) delete cp.allow_overlap;
-          if (error.message?.includes('assistant_ids')) delete cp.assistant_ids;
-          return cp;
-        });
-        const retry = await supabase
-          .from('salon_appointments')
-          .insert(cleanPayloads)
-          .select('*');
-        if (retry.error) {
-          const cleanAll = cleanPayloads.map(p => {
-            const cp: any = { ...p };
-            delete cp.sub_services;
-            delete cp.allow_overlap;
-            delete cp.assistant_ids;
-            return cp;
-          });
-          const retry2 = await supabase
-            .from('salon_appointments')
-            .insert(cleanAll)
-            .select('*');
-          if (retry2.error) {
-            console.error('[api/agendamentos/admin] Erro ao salvar agendamento (retry2):', retry2.error);
-            return NextResponse.json({ error: retry2.error.message }, { status: 500 });
-          }
-          agendamentosResult = retry2.data;
-        } else {
-          agendamentosResult = retry.data;
-        }
-      } else {
-        console.error('[api/agendamentos/admin] Erro ao salvar agendamento:', error);
-        return NextResponse.json({ error: error.message }, { status: 500 });
-      }
-    } else {
-      agendamentosResult = agendamentos;
-    }
-
-    return NextResponse.json({ success: true, agendamento: agendamentosResult?.[0], projecoes: payloadsToInsert.length });
+    return NextResponse.json({
+      success: true,
+      agendamento: linhas[0],
+      agendamentos: linhas,
+      projecoes: linhas.length,
+      ...(jaExistia ? { ja_existia: true } : {}),
+      ...(aviso ? { aviso } : {}),
+    });
   } catch (err) {
+    if (err instanceof AgendaErro) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     console.error('[api/agendamentos/admin] Erro inesperado:', err);
-    const message = err instanceof Error ? err.message : 'Erro interno';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: 'Erro interno ao salvar agendamento.' }, { status: 500 });
   }
 }
 
@@ -417,308 +399,293 @@ export async function PUT(req: Request) {
   try {
     const supabase = await getSupabaseServiceClient();
     const body = await req.json();
-    const { 
-      id, 
-      cliente_id, 
-      profissional_id, 
-      servico_id, 
-      sub_servicos, 
-      auxiliares_ids,
-      data, 
-      hora_inicio, 
-      hora_fim, 
-      status, 
-      allow_overlap,
-      is_fixed,
-      recurrence_type,
-      recurrence_custom_day,
-      replicate_to_future,
+    const {
+      id, cliente_id, profissional_id, servico_id, sub_servicos, auxiliares_ids,
+      data, hora_inicio, hora_fim, duracao_min, status, allow_overlap,
+      is_fixed, recurrence_type, recurrence_custom_day, replicate_to_future,
+      forcar_bloqueio,
     } = body;
 
-    if (!id) {
+    if (!id || !ehUuid(id)) {
       return NextResponse.json({ error: 'ID do agendamento é obrigatório.' }, { status: 400 });
     }
+    if (data !== undefined && !dataValida(data)) {
+      return NextResponse.json({ error: 'Data inválida.' }, { status: 400 });
+    }
+    if (hora_inicio !== undefined && horaParaMinutos(String(hora_inicio)) === null) {
+      return NextResponse.json({ error: 'Hora inválida.' }, { status: 400 });
+    }
+
+    const { data: existente, error: erroExistente } = await supabase
+      .from('salon_appointments')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (erroExistente) {
+      console.error('[api/agendamentos/admin PUT] Falha ao buscar:', erroExistente.message);
+      return NextResponse.json({ error: 'Não foi possível validar o agendamento.' }, { status: 500 });
+    }
+    if (!existente) {
+      return NextResponse.json({ error: 'Agendamento não encontrado.' }, { status: 404 });
+    }
+
+    const auxiliaresNovos: string[] | undefined = auxiliares_ids === undefined
+      ? undefined
+      : [...new Set((Array.isArray(auxiliares_ids) ? auxiliares_ids : []).filter(ehUuid))];
 
     if (restrito) {
-      let { data: existente }: { data: any } = await supabase
-        .from('salon_appointments')
-        .select('professional_id, assistant_ids, sub_services')
-        .eq('id', id)
-        .maybeSingle();
-      if (!existente) {
-        // Coluna assistant_ids ausente em banco antigo: dono pelo _meta.
-        const retry = await supabase
-          .from('salon_appointments')
-          .select('professional_id, sub_services')
-          .eq('id', id)
-          .maybeSingle();
-        existente = retry.data;
-      }
-      if (!existente || !ehDonoDoAgendamento(existente, meuId)) return negadoAgenda();
-      // O resultado também precisa continuar sendo dele (não transfere p/ outro).
+      if (!ehDonoDoAgendamento(existente, meuId)) return negadoAgenda();
       const novoTitular = profissional_id || existente.professional_id;
-      const novosAuxiliares = auxiliares_ids !== undefined
-        ? (Array.isArray(auxiliares_ids) ? auxiliares_ids : [])
-        : auxiliaresDoAgendamento(existente);
+      const novosAuxiliares = auxiliaresNovos ?? auxiliaresDoAgendamento(existente);
       if (novoTitular !== meuId && !novosAuxiliares.includes(meuId as string)) return negadoAgenda();
     }
 
-    let calculatedHoraFim = hora_fim;
-    if (hora_inicio && (!calculatedHoraFim || calculatedHoraFim <= hora_inicio) && servico_id) {
-      try {
-        const { data: srvData } = await supabase
-          .from('salon_services')
-          .select('duration_minutes')
-          .eq('id', servico_id)
-          .maybeSingle();
-        let totalMins = Number(srvData?.duration_minutes) || 60;
-        if (Array.isArray(sub_servicos) && sub_servicos.length > 0) {
-          const subIds = sub_servicos.map((s: any) => typeof s === 'string' ? s : s.id);
-          const { data: subsData } = await supabase
-            .from('salon_services')
-            .select('duration_minutes')
-            .in('id', subIds);
-          if (subsData && subsData.length > 0) {
-            totalMins += subsData.reduce((acc: number, cur: any) => acc + (Number(cur.duration_minutes) || 0), 0);
-          }
-        }
-        const [h, m] = hora_inicio.split(':').map(Number);
-        const endD = new Date(2000, 0, 1, h, m + totalMins);
-        calculatedHoraFim = `${String(endD.getHours()).padStart(2, '0')}:${String(endD.getMinutes()).padStart(2, '0')}`;
-      } catch {
-        calculatedHoraFim = hora_fim || hora_inicio;
+    const eraSolicitacao = ehSolicitacaoSemHorario(existente);
+    const definindoHorario = eraSolicitacao && hora_inicio !== undefined
+      && horaParaMinutos(String(hora_inicio)) !== 0;
+
+    // Status: transição válida; definir horário de solicitação confirma
+    // por padrão (secretaria marcou), salvo status explícito.
+    let statusDb: string | undefined;
+    if (status !== undefined && status !== null && status !== '') {
+      const convertido = statusParaDb(status);
+      if (!convertido) return NextResponse.json({ error: 'Status inválido.' }, { status: 400 });
+      statusDb = convertido;
+    } else if (definindoHorario) {
+      statusDb = 'CONFIRMED';
+    }
+    if (statusDb && !transicaoValida(existente.status, statusDb)) {
+      return NextResponse.json(
+        { error: `Transição de status inválida: ${existente.status} não pode virar ${statusDb}.` },
+        { status: 409 },
+      );
+    }
+
+    // Terminal não muda de data/hora/profissional/cliente (correção de
+    // serviço/valores continua permitida para ajuste financeiro).
+    const mudaAgenda = (data !== undefined && data !== existente.date)
+      || (hora_inicio !== undefined && String(hora_inicio).slice(0, 5) !== String(existente.start_time).slice(0, 5))
+      || (profissional_id !== undefined && profissional_id !== existente.professional_id)
+      || (cliente_id !== undefined && cliente_id !== existente.customer_id);
+    if (statusTerminal(existente.status) && mudaAgenda) {
+      return NextResponse.json(
+        { error: 'Agendamento cancelado/concluído não pode ser remarcado. Crie um novo agendamento.' },
+        { status: 409 },
+      );
+    }
+
+    // Retroativo (mover para o passado): só gestão/secretaria
+    const dataFinal = data ?? existente.date;
+    const horaInicioFinal = hora_inicio !== undefined
+      ? String(hora_inicio).slice(0, 5)
+      : String(existente.start_time).slice(0, 5);
+    if (restrito && mudaAgenda) {
+      const agora = agoraSaoPaulo();
+      const inicioMin = horaParaMinutos(horaInicioFinal) ?? 0;
+      if (dataFinal < agora.data || (dataFinal === agora.data && inicioMin < agora.minutos)) {
+        return NextResponse.json(
+          { error: 'Lançamento retroativo é restrito à gestão/secretaria.' },
+          { status: 403 },
+        );
       }
     }
 
-    const patch: Record<string, any> = {
-      updated_at: new Date().toISOString()
-    };
-    if (allow_overlap !== undefined) patch.allow_overlap = Boolean(allow_overlap);
+    // Existência do que mudou
+    const checks: Array<{ tabela: string; id: string; rotulo: string }> = [];
+    if (cliente_id && cliente_id !== existente.customer_id) {
+      if (!ehUuid(cliente_id)) return NextResponse.json({ error: 'Cliente inválido.' }, { status: 400 });
+      checks.push({ tabela: 'salon_customers', id: cliente_id, rotulo: 'Cliente' });
+    }
+    if (profissional_id && profissional_id !== existente.professional_id) {
+      if (!ehUuid(profissional_id)) return NextResponse.json({ error: 'Profissional inválido.' }, { status: 400 });
+      checks.push({ tabela: 'salon_professionals', id: profissional_id, rotulo: 'Profissional' });
+    }
+    for (const auxId of auxiliaresNovos ?? []) {
+      checks.push({ tabela: 'salon_professionals', id: auxId, rotulo: 'Auxiliar' });
+    }
+    if (checks.length > 0) await validarExistencia(supabase, checks);
 
-    // Detecção de sobreposição de horário em minutos exatos
-    if (data && hora_inicio && calculatedHoraFim && profissional_id) {
-      const profsToCheck = [profissional_id, ...(Array.isArray(auxiliares_ids) ? auxiliares_ids : [])];
-      const { data: allConflicts } = await supabase
-        .from('salon_appointments')
-        .select('*')
-        .eq('date', data)
-        .neq('id', id)
-        .neq('status', 'CANCELLED');
-
-      const hasOverlap = (allConflicts || []).some((app: any) => {
-        const cAuxiliares = Array.isArray(app.assistant_ids) 
-          ? app.assistant_ids 
-          : (Array.isArray(app.sub_services) ? (app.sub_services.find((s: any) => s?._meta)?.auxiliares_ids || []) : []);
-        const cAllProfs = [app.professional_id, ...cAuxiliares];
-        const temProfissionalComum = profsToCheck.some(pid => cAllProfs.includes(pid));
-        if (!temProfissionalComum) return false;
-
-        const startA = timeToMinutes(hora_inicio);
-        const endA = timeToMinutes(calculatedHoraFim);
-        const startB = timeToMinutes(app.start_time);
-        const endB = timeToMinutes(app.end_time);
-        return startA < endB && endA > startB;
-      });
-
-      if (hasOverlap || allow_overlap) {
-        // Marca como sobreposição/encaixe permitido sem bloquear a secretária com erro 409
-        patch.allow_overlap = true;
-      }
+    // hora_fim no servidor quando início/serviço/subs/duração mudam
+    const servicoFinal = servico_id || existente.service_id;
+    const subIds = sub_servicos !== undefined
+      ? idsSubServicos(sub_servicos)
+      : idsSubServicos(existente.sub_services);
+    let horaFimFinal: string | undefined;
+    let duracaoRealMin: number | null = null;
+    const recalculaFim = hora_inicio !== undefined || servico_id !== undefined
+      || sub_servicos !== undefined || duracao_min !== undefined || hora_fim !== undefined;
+    if (recalculaFim && !(eraSolicitacao && !definindoHorario && hora_inicio === undefined)) {
+      const duracaoServico = await duracaoServicos(supabase, servicoFinal, subIds);
+      const fimCalc = calcularHoraFim({
+        horaInicio: horaInicioFinal,
+        duracaoServicoMin: duracaoServico,
+        duracaoInformadaMin: duracao_min ? Number(duracao_min) : null,
+        horaFimInformada: hora_fim || null,
+      })!;
+      horaFimFinal = fimCalc.horaFim;
+      if (fimCalc.viraMeiaNoite) duracaoRealMin = fimCalc.duracaoMin;
     }
 
+    const patch: Record<string, any> = { updated_at: new Date().toISOString() };
     if (cliente_id) patch.customer_id = cliente_id;
     if (profissional_id) patch.professional_id = profissional_id;
     if (servico_id) patch.service_id = servico_id;
-    if (data) patch.date = data;
-    if (hora_inicio) patch.start_time = hora_inicio;
-    if (calculatedHoraFim) patch.end_time = calculatedHoraFim;
-    if (auxiliares_ids !== undefined) {
-      patch.assistant_ids = Array.isArray(auxiliares_ids) ? auxiliares_ids : [];
+    if (data !== undefined) patch.date = data;
+    if (hora_inicio !== undefined) patch.start_time = horaInicioFinal;
+    if (horaFimFinal !== undefined) patch.end_time = horaFimFinal;
+    if (auxiliaresNovos !== undefined) patch.assistant_ids = auxiliaresNovos;
+    if (statusDb) patch.status = statusDb;
+    if (statusDb === 'CANCELLED' && existente.status !== 'CANCELLED') {
+      patch.cancelado_em = new Date().toISOString();
     }
-    if (status) {
-      let statusDb = 'CONFIRMED';
-      const statusClean = String(status || '').toLowerCase();
-      if (statusClean === 'pendente' || statusClean === 'pending') statusDb = 'PENDING';
-      else if (statusClean === 'em_atendimento' || statusClean === 'in_progress') statusDb = 'IN_PROGRESS';
-      else if (statusClean === 'concluido' || statusClean === 'completed') statusDb = 'COMPLETED';
-      else if (statusClean === 'cancelado' || statusClean === 'cancelled') statusDb = 'CANCELLED';
-      else if (statusClean === 'no_show') statusDb = 'NO_SHOW';
-      patch.status = statusDb;
-    }
-
     if (body.payment_method !== undefined) patch.payment_method = body.payment_method;
     if (body.installments !== undefined) patch.installments = body.installments;
     if (body.total_amount !== undefined) patch.total_amount = body.total_amount;
     if (body.product_cost !== undefined) patch.product_cost = body.product_cost;
-
-    if (Array.isArray(sub_servicos) || allow_overlap !== undefined || auxiliares_ids !== undefined) {
-      let subServicesFiltered = Array.isArray(sub_servicos)
-        ? sub_servicos.filter((sub: any) =>
-            typeof sub === 'string' ? sub.trim() !== '' : sub?.id?.trim() !== ''
-          )
-        : [];
-
-      const existingMeta = Array.isArray(sub_servicos) ? sub_servicos.find((s: any) => s?._meta) : null;
-      const metaObj: Record<string, any> = existingMeta ? { ...existingMeta } : { _meta: true };
-      if (allow_overlap !== undefined) metaObj.allow_overlap = Boolean(allow_overlap);
-      if (auxiliares_ids !== undefined) metaObj.auxiliares_ids = Array.isArray(auxiliares_ids) ? auxiliares_ids : [];
-
-      subServicesFiltered = [...subServicesFiltered.filter((s: any) => !s?._meta), metaObj];
-      patch.sub_services = subServicesFiltered;
-    }
-
-    if (allow_overlap !== undefined) {
-      patch.allow_overlap = Boolean(allow_overlap);
-    }
-    if (is_fixed !== undefined) {
-      patch.is_fixed = Boolean(is_fixed);
-    }
-    if (recurrence_type !== undefined) {
-      patch.recurrence_type = recurrence_type || null;
-    }
+    if (is_fixed !== undefined) patch.is_fixed = Boolean(is_fixed);
+    if (recurrence_type !== undefined) patch.recurrence_type = recurrence_type || null;
     if (recurrence_custom_day !== undefined) {
       patch.recurrence_custom_day = recurrence_custom_day ? parseInt(recurrence_custom_day) : null;
     }
 
-    let updatedResult: any = null;
-    const { data: updated, error } = await supabase
-      .from('salon_appointments')
-      .update(patch)
-      .eq('id', id)
-      .select('*')
-      .single();
-
-    if (error) {
-      if (error.message?.includes('sub_services') || error.message?.includes('allow_overlap') || error.message?.includes('assistant_ids')) {
-        if (error.message?.includes('sub_services')) delete patch.sub_services;
-        if (error.message?.includes('allow_overlap')) delete patch.allow_overlap;
-        if (error.message?.includes('assistant_ids')) delete patch.assistant_ids;
-
-        const retry = await supabase
-          .from('salon_appointments')
-          .update(patch)
-          .eq('id', id)
-          .select('*')
-          .single();
-        if (retry.error) {
-          delete patch.sub_services;
-          delete patch.allow_overlap;
-          delete patch.assistant_ids;
-          const retry2 = await supabase
-            .from('salon_appointments')
-            .update(patch)
-            .eq('id', id)
-            .select('*')
-            .single();
-          if (retry2.error) {
-            console.error('[api/agendamentos/admin] Erro ao atualizar agendamento (retry2):', retry2.error);
-            return NextResponse.json({ error: retry2.error.message }, { status: 500 });
-          }
-          updatedResult = retry2.data;
-        } else {
-          updatedResult = retry.data;
-        }
-      } else {
-        console.error('[api/agendamentos/admin] Erro ao atualizar agendamento:', error);
-        return NextResponse.json({ error: error.message }, { status: 500 });
-      }
-    } else {
-      updatedResult = updated;
+    // Conflito/bloqueio quando a posição na grade muda ou o status passa
+    // a ocupar horário. Encaixe automático preservado; bloqueio só fura
+    // com forcar_bloqueio explícito.
+    const statusFinal = statusDb ?? existente.status;
+    const passaAOcupar = (STATUS_OCUPAM_HORARIO as readonly string[]).includes(statusFinal)
+      && !(STATUS_OCUPAM_HORARIO as readonly string[]).includes(existente.status);
+    const posicaoMudou = mudaAgenda || auxiliaresNovos !== undefined || horaFimFinal !== undefined;
+    let encaixeAutomatico = false;
+    if ((posicaoMudou || passaAOcupar || definindoHorario)
+        && (STATUS_OCUPAM_HORARIO as readonly string[]).includes(statusFinal)
+        && horaParaMinutos(horaInicioFinal) !== 0) {
+      const profissionaisIds = [
+        profissional_id || existente.professional_id,
+        ...(auxiliaresNovos ?? auxiliaresDoAgendamento(existente)),
+      ];
+      const { conflitantes } = await checarDisponibilidade(supabase, [{
+        data: dataFinal,
+        horaInicio: horaInicioFinal,
+        horaFim: horaFimFinal ?? String(existente.end_time).slice(0, 5),
+        profissionaisIds,
+        ignorarId: id,
+      }], { permitirSobreposicao: true, forcarBloqueio: forcar_bloqueio === true });
+      encaixeAutomatico = conflitantes.length > 0;
     }
 
-    // Replicar ajuste de serviço para agendamentos futuros do cliente recorrente
+    const allowOverlapFinal = allow_overlap !== undefined
+      ? Boolean(allow_overlap) || encaixeAutomatico
+      : (encaixeAutomatico ? true : undefined);
+    if (allowOverlapFinal !== undefined) patch.allow_overlap = allowOverlapFinal;
+
+    // sub_services preservando o _meta existente (financeiro, insumos…)
+    if (sub_servicos !== undefined || allowOverlapFinal !== undefined
+        || auxiliaresNovos !== undefined || definindoHorario || duracaoRealMin) {
+      const meta = montarMeta({
+        metaExistente: metaDoAgendamento(existente),
+        allowOverlap: allowOverlapFinal,
+        auxiliaresIds: auxiliaresNovos,
+        solicitacao: definindoHorario ? false : undefined,
+        duracaoRealMin,
+      });
+      const subsBase = sub_servicos !== undefined
+        ? sub_servicos.filter((s: any) => !s?._meta && (typeof s === 'string' ? s.trim() !== '' : s?.id?.trim() !== ''))
+        : (Array.isArray(existente.sub_services)
+            ? existente.sub_services.filter((s: any) => !s?._meta)
+            : []);
+      patch.sub_services = [...subsBase, meta];
+    }
+
+    // Update tolerante a coluna pré-migration (assistant_ids etc.)
+    let atualizado: any = null;
+    const patchAtual = { ...patch };
+    for (let tentativa = 0; tentativa < 6 && !atualizado; tentativa++) {
+      const { data: row, error } = await supabase
+        .from('salon_appointments')
+        .update(patchAtual)
+        .eq('id', id)
+        .select('*')
+        .maybeSingle();
+      if (!error) {
+        if (!row) {
+          return NextResponse.json({ error: 'Agendamento não encontrado.' }, { status: 404 });
+        }
+        atualizado = row;
+        break;
+      }
+      const msg = String(error.message || '');
+      if (msg.includes('REQUESTED') && patchAtual.status === 'REQUESTED') {
+        patchAtual.status = 'PENDING';
+        continue;
+      }
+      const coluna = ['assistant_ids', 'allow_overlap', 'sub_services', 'cancelado_em']
+        .find((c) => msg.includes(c) && c in patchAtual);
+      if (coluna) {
+        delete patchAtual[coluna];
+        continue;
+      }
+      console.error('[api/agendamentos/admin PUT] Falha ao atualizar:', msg);
+      return NextResponse.json({ error: 'Não foi possível salvar as alterações. Tente novamente.' }, { status: 500 });
+    }
+    if (!atualizado) {
+      return NextResponse.json({ error: 'Não foi possível salvar as alterações. Tente novamente.' }, { status: 500 });
+    }
+
+    // Replicar serviço para futuros ocupando horário do mesmo cliente
     let futurosAtualizados = 0;
+    let futurosFalharam = 0;
     if (replicate_to_future && cliente_id && data && servico_id) {
-      try {
-        let futureQuery = supabase
-          .from('salon_appointments')
-          .select('id, date, start_time, end_time, status, professional_id')
-          .eq('customer_id', cliente_id)
-          .gt('date', data)
-          .not('status', 'in', '("CANCELLED","COMPLETED")');
+      let futureQuery = supabase
+        .from('salon_appointments')
+        .select('id, date, start_time, end_time, status, professional_id')
+        .eq('customer_id', cliente_id)
+        .gt('date', data)
+        .in('status', [...STATUS_OCUPAM_HORARIO]);
+      if (restrito) futureQuery = futureQuery.eq('professional_id', meuId);
+      else if (profissional_id) futureQuery = futureQuery.eq('professional_id', profissional_id);
 
-        if (restrito) {
-          futureQuery = futureQuery.eq('professional_id', meuId);
-        } else if (profissional_id) {
-          futureQuery = futureQuery.eq('professional_id', profissional_id);
+      const { data: futureAppts, error: errFut } = await futureQuery;
+      if (errFut) {
+        console.error('[api/agendamentos/admin PUT] Falha ao buscar futuros:', errFut.message);
+        futurosFalharam = -1;
+      } else if (futureAppts && futureAppts.length > 0) {
+        const duracaoServico = await duracaoServicos(supabase, servico_id, subIds);
+        for (const fut of futureAppts) {
+          const inicioFut = String(fut.start_time).slice(0, 5);
+          const fimFut = calcularHoraFim({
+            horaInicio: inicioFut,
+            duracaoServicoMin: duracaoServico,
+            duracaoInformadaMin: duracao_min ? Number(duracao_min) : null,
+          })!.horaFim;
+          const futurePatch: Record<string, any> = {
+            service_id: servico_id,
+            end_time: fimFut,
+            updated_at: new Date().toISOString(),
+          };
+          if (patch.sub_services !== undefined) futurePatch.sub_services = patch.sub_services;
+          if (patch.assistant_ids !== undefined) futurePatch.assistant_ids = patch.assistant_ids;
+          const { error: errUpdateFut } = await supabase
+            .from('salon_appointments')
+            .update(futurePatch)
+            .eq('id', fut.id);
+          if (errUpdateFut) futurosFalharam++;
+          else futurosAtualizados++;
         }
-
-        const { data: futureAppts, error: errFut } = await futureQuery;
-
-        if (!errFut && futureAppts && futureAppts.length > 0) {
-          // Duração do novo procedimento (serviço principal + sub_serviços)
-          let serviceDurationMin = 60;
-          try {
-            const { data: srvData } = await supabase
-              .from('salon_services')
-              .select('duration_minutes')
-              .eq('id', servico_id)
-              .maybeSingle();
-            serviceDurationMin = Number(srvData?.duration_minutes) || 60;
-
-            if (Array.isArray(sub_servicos) && sub_servicos.length > 0) {
-              const subIds = sub_servicos
-                .filter((s: any) => !s?._meta)
-                .map((s: any) => typeof s === 'string' ? s : s.id);
-              if (subIds.length > 0) {
-                const { data: subsData } = await supabase
-                  .from('salon_services')
-                  .select('duration_minutes')
-                  .in('id', subIds);
-                if (subsData && subsData.length > 0) {
-                  serviceDurationMin += subsData.reduce((acc: number, cur: any) => acc + (Number(cur.duration_minutes) || 0), 0);
-                }
-              }
-            }
-          } catch {
-            // fallback para duração padrão
-          }
-
-          for (const fut of futureAppts) {
-            let futEndTime = fut.end_time;
-            if (fut.start_time && serviceDurationMin > 0) {
-              const [fH, fM] = fut.start_time.slice(0, 5).split(':').map(Number);
-              const endD = new Date(2000, 0, 1, fH, fM + serviceDurationMin);
-              futEndTime = `${String(endD.getHours()).padStart(2, '0')}:${String(endD.getMinutes()).padStart(2, '0')}`;
-            }
-
-            const futurePatch: Record<string, any> = {
-              service_id: servico_id,
-              end_time: futEndTime,
-              updated_at: new Date().toISOString()
-            };
-
-            if (patch.sub_services !== undefined) {
-              futurePatch.sub_services = patch.sub_services;
-            }
-            if (patch.assistant_ids !== undefined) {
-              futurePatch.assistant_ids = patch.assistant_ids;
-            }
-
-            const { error: errUpdateFut } = await supabase
-              .from('salon_appointments')
-              .update(futurePatch)
-              .eq('id', fut.id);
-
-            if (!errUpdateFut) {
-              futurosAtualizados++;
-            }
-          }
-        }
-      } catch (errRep) {
-        console.error('[api/agendamentos/admin] Erro ao replicar para futuros:', errRep);
       }
     }
 
-    return NextResponse.json({ 
-      success: true, 
-      agendamento: updatedResult, 
-      futuros_atualizados: futurosAtualizados 
+    return NextResponse.json({
+      success: true,
+      agendamento: atualizado,
+      futuros_atualizados: futurosAtualizados,
+      ...(futurosFalharam !== 0 ? { futuros_falharam: futurosFalharam } : {}),
     });
   } catch (err) {
-    console.error('[api/agendamentos/admin] Erro no PUT:', err);
-    const message = err instanceof Error ? err.message : 'Erro interno';
-    return NextResponse.json({ error: message }, { status: 500 });
+    if (err instanceof AgendaErro) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    console.error('[api/agendamentos/admin PUT] Erro inesperado:', err);
+    return NextResponse.json({ error: 'Erro interno ao atualizar agendamento.' }, { status: 500 });
   }
 }
 
@@ -733,114 +700,133 @@ export async function DELETE(req: Request) {
     try {
       body = await req.json();
     } catch {
-      // fallback caso corpo seja vazio
+      // corpo vazio: usa query params
     }
 
     const id = body.id || url.searchParams.get('id');
     const modo = body.modo || url.searchParams.get('modo') || 'apenas_dia';
     const excluirAtual = Boolean(body.excluir_atual);
 
-    if (!id) {
+    if (!id || !ehUuid(id)) {
       return NextResponse.json({ error: 'ID do agendamento é obrigatório' }, { status: 400 });
     }
-
-    // Exclusão/cancelamento em massa (futuros) só agenda=write
-    // (secretária/gestão); profissional/auxiliar só o dia, no próprio.
+    if (!['apenas_dia', 'cancelar_futuros', 'excluir_futuros', 'excluir_tudo'].includes(modo)) {
+      return NextResponse.json({ error: 'Modo de exclusão inválido.' }, { status: 400 });
+    }
+    // Massa (futuros) só agenda=write; profissional/auxiliar só o dia, no próprio.
     if (restrito && modo !== 'apenas_dia') return negadoAgenda();
 
-    // 1. Obter os dados do agendamento atual
     const { data: appt, error: errAppt } = await supabase
       .from('salon_appointments')
       .select('id, customer_id, date, status, professional_id, assistant_ids, sub_services')
       .eq('id', id)
       .maybeSingle();
-
-    if (errAppt || !appt) {
+    if (errAppt) {
+      console.error('[api/agendamentos/admin DELETE] Falha ao buscar:', errAppt.message);
+      return NextResponse.json({ error: 'Não foi possível validar o agendamento.' }, { status: 500 });
+    }
+    if (!appt) {
       return NextResponse.json({ error: 'Agendamento não encontrado' }, { status: 404 });
     }
     if (restrito && !ehDonoDoAgendamento(appt, meuId)) return negadoAgenda();
+    // Concluído é histórico financeiro: restrito não exclui nem cancela.
+    if (restrito && appt.status === 'COMPLETED') return negadoAgenda();
+    if (!excluirAtual && appt.status === 'COMPLETED') {
+      return NextResponse.json(
+        { error: 'Agendamento concluído não pode ser cancelado.' },
+        { status: 409 },
+      );
+    }
 
-    const agora = new Date().toISOString();
+    // Futuros do mesmo cliente: cancelar ignora já cancelados/concluídos
+    // (contagem honesta); excluir limpa a grade exceto concluídos.
+    let futureIds: string[] = [];
+    if (appt.customer_id && appt.date && modo !== 'apenas_dia') {
+      const { data: futs, error: errFuts } = await supabase
+        .from('salon_appointments')
+        .select('id, status')
+        .eq('customer_id', appt.customer_id)
+        .gt('date', appt.date)
+        .neq('status', 'COMPLETED');
+      if (errFuts) {
+        console.error('[api/agendamentos/admin DELETE] Falha ao buscar futuros:', errFuts.message);
+        return NextResponse.json({ error: 'Não foi possível validar os agendamentos futuros.' }, { status: 500 });
+      }
+      futureIds = (futs || [])
+        .filter((f: any) => modo === 'cancelar_futuros' ? f.status !== 'CANCELLED' : true)
+        .map((f: any) => f.id);
+    }
+
+    const agoraIso = new Date().toISOString();
     let cancelados = 0;
     let excluidos = 0;
 
-    // Buscar agendamentos futuros do mesmo cliente se o modo afetar futuros
-    let futureAppts: Array<{ id: string; date: string }> = [];
-    if (appt.customer_id && appt.date && (modo === 'cancelar_futuros' || modo === 'excluir_futuros' || modo === 'excluir_tudo')) {
-      const { data: futs } = await supabase
+    // Cada ação é UMA instrução (atômica) e a contagem vem das linhas
+    // realmente afetadas (.select), nunca do tamanho da lista pedida.
+    const cancelarIds = async (ids: string[]): Promise<number> => {
+      if (ids.length === 0) return 0;
+      let { data, error } = await supabase
         .from('salon_appointments')
-        .select('id, date, status')
-        .eq('customer_id', appt.customer_id)
-        .gt('date', appt.date)
-        .not('status', 'in', '("COMPLETED")');
-
-      futureAppts = futs || [];
-    }
-
-    const futureIds = futureAppts.map(f => f.id);
-
-    if (modo === 'apenas_dia') {
-      if (excluirAtual) {
-        const { error: errDel } = await supabase
+        .update({ status: 'CANCELLED', cancelado_em: agoraIso })
+        .in('id', ids)
+        .neq('status', 'CANCELLED')
+        .neq('status', 'COMPLETED')
+        .select('id');
+      if (error && String(error.message || '').includes('cancelado_em')) {
+        ({ data, error } = await supabase
           .from('salon_appointments')
-          .delete()
-          .eq('id', id);
-        if (errDel) throw errDel;
-        excluidos++;
-      } else {
-        const { error: errUp } = await supabase
-          .from('salon_appointments')
-          .update({ status: 'CANCELLED', cancelado_em: agora })
-          .eq('id', id);
-        if (errUp) throw errUp;
-        cancelados++;
+          .update({ status: 'CANCELLED' })
+          .in('id', ids)
+          .neq('status', 'CANCELLED')
+          .neq('status', 'COMPLETED')
+          .select('id'));
       }
-    } else if (modo === 'cancelar_futuros') {
-      // 1. Atualizar agendamento atual
-      if (excluirAtual) {
-        await supabase.from('salon_appointments').delete().eq('id', id);
-        excluidos++;
-      } else {
-        await supabase.from('salon_appointments').update({ status: 'CANCELLED', cancelado_em: agora }).eq('id', id);
-        cancelados++;
-      }
-
-      // 2. Cancelar agendamentos futuros
-      if (futureIds.length > 0) {
-        const { error: errFut } = await supabase
-          .from('salon_appointments')
-          .update({ status: 'CANCELLED', cancelado_em: agora })
-          .in('id', futureIds);
-        if (errFut) throw errFut;
-        cancelados += futureIds.length;
-      }
-    } else if (modo === 'excluir_futuros') {
-      // 1. Atualizar agendamento atual (marcar como cancelado ou excluir)
-      if (excluirAtual) {
-        await supabase.from('salon_appointments').delete().eq('id', id);
-        excluidos++;
-      } else {
-        await supabase.from('salon_appointments').update({ status: 'CANCELLED', cancelado_em: agora }).eq('id', id);
-        cancelados++;
-      }
-
-      // 2. Excluir da grade todos os agendamentos futuros
-      if (futureIds.length > 0) {
-        const { error: errDelFut } = await supabase
-          .from('salon_appointments')
-          .delete()
-          .in('id', futureIds);
-        if (errDelFut) throw errDelFut;
-        excluidos += futureIds.length;
-      }
-    } else if (modo === 'excluir_tudo') {
-      const allIds = [id, ...futureIds];
-      const { error: errDelAll } = await supabase
+      if (error) throw new AgendaErro('Não foi possível cancelar. Tente novamente.', 500);
+      return data?.length ?? 0;
+    };
+    const excluirIds = async (ids: string[]): Promise<number> => {
+      if (ids.length === 0) return 0;
+      const { data, error } = await supabase
         .from('salon_appointments')
         .delete()
-        .in('id', allIds);
-      if (errDelAll) throw errDelAll;
-      excluidos += allIds.length;
+        .in('id', ids)
+        .select('id');
+      if (error) throw new AgendaErro('Não foi possível excluir. Tente novamente.', 500);
+      return data?.length ?? 0;
+    };
+
+    try {
+      if (modo === 'apenas_dia') {
+        if (excluirAtual) excluidos += await excluirIds([id]);
+        else cancelados += await cancelarIds([id]);
+      } else if (modo === 'cancelar_futuros') {
+        if (excluirAtual) {
+          excluidos += await excluirIds([id]);
+          cancelados += await cancelarIds(futureIds);
+        } else {
+          // Atual + futuros numa instrução só
+          cancelados += await cancelarIds([id, ...futureIds]);
+        }
+      } else if (modo === 'excluir_futuros') {
+        if (excluirAtual) {
+          excluidos += await excluirIds([id, ...futureIds]);
+        } else {
+          cancelados += await cancelarIds([id]);
+          excluidos += await excluirIds(futureIds);
+        }
+      } else {
+        // excluir_tudo
+        excluidos += await excluirIds([id, ...futureIds]);
+      }
+    } catch (err) {
+      // Parcial honesto: informa o que já foi feito antes da falha.
+      if (err instanceof AgendaErro && (cancelados > 0 || excluidos > 0)) {
+        return NextResponse.json(
+          { error: err.message, parcial: true, modo, cancelados, excluidos },
+          { status: err.status },
+        );
+      }
+      throw err;
     }
 
     return NextResponse.json({
@@ -850,8 +836,11 @@ export async function DELETE(req: Request) {
       excluidos,
       future_count: futureIds.length,
     });
-  } catch (err: any) {
+  } catch (err) {
+    if (err instanceof AgendaErro) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     console.error('[api/agendamentos/admin DELETE] Erro:', err);
-    return NextResponse.json({ error: err.message || 'Erro ao processar cancelamento/exclusão' }, { status: 500 });
+    return NextResponse.json({ error: 'Erro ao processar cancelamento/exclusão' }, { status: 500 });
   }
 }

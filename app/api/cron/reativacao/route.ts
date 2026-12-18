@@ -9,7 +9,7 @@
  * NOTA: maxDuration = 300s para suportar múltiplos disparos com intervalo de 1 min cada.
  */
 import { NextResponse } from 'next/server';
-import { autorizadoCron, hojeBRT } from '@/lib/cron-auth';
+import { autorizadoCron, hojeBRT, somarDias } from '@/lib/cron-auth';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
 import { msgReativacao, normalizarTelefone, waMeLink } from '@/lib/mensagens';
 import { enviarTexto, evolutionConfigurada } from '@/lib/evolution';
@@ -34,9 +34,7 @@ export async function GET(req: Request) {
   const force = url.searchParams.get('force') === 'true';
 
   const hoje = hojeBRT();
-  const corteData = new Date(`${hoje}T12:00:00`);
-  corteData.setDate(corteData.getDate() - DIAS_INATIVO);
-  const corteISO = corteData.toISOString().slice(0, 10);
+  const corteISO = somarDias(hoje, -DIAS_INATIVO);
   const horaAtual = horaAtualBRT();
 
   try {

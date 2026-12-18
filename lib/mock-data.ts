@@ -4,6 +4,7 @@
  * Quando o backend estiver conectado, estes dados serão substituídos por queries reais.
  */
 
+import { hojeBRT } from './data-brt';
 import type {
   Cliente, Profissional, Servico, ProfissionalServico,
   Agendamento, BloqueioAgenda, StatusAgendamento,
@@ -198,7 +199,7 @@ export const MOCK_CLIENTES: Cliente[] = [];
 // ────────────────────────────────────────────
 // AGENDAMENTOS
 // ────────────────────────────────────────────
-const hoje = new Date().toISOString().split('T')[0];
+const hoje = hojeBRT();
 export const MOCK_AGENDAMENTOS: Agendamento[] = [];
 
 // ────────────────────────────────────────────

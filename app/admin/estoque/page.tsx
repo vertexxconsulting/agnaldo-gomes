@@ -79,6 +79,10 @@ export default function EstoquePage() {
   const [busca, setBusca] = useState('');
   const [catFiltro, setCatFiltro] = useState('todas');
   const [tipFiltro, setTipFiltro] = useState<'todos' | 'insumo' | 'venda'>('todos');
+  // Paginação da lista de produtos: renderizar os ~875 cards de uma vez
+  // travava a tela. Busca/filtros continuam sobre a lista inteira; só a
+  // renderização é fatiada.
+  const [paginaEstoque, setPaginaEstoque] = useState(1);
 
   // Form / Modal Produto
   const [showForm, setShowForm] = useState(false);
@@ -143,7 +147,7 @@ export default function EstoquePage() {
     const [prods, movimentacoes, clis, profs, taxasRes] = await Promise.all([
       fetchEstoque(),
       fetchMovimentacoes(),
-      fetchClientes(),
+      fetchClientes({ basico: true }),
       fetchProfissionais(),
       fetchTaxasPagamento()
     ]);
@@ -582,6 +586,14 @@ export default function EstoquePage() {
     });
   }, [produtos, busca, catFiltro, tipFiltro]);
 
+  const ITENS_POR_PAGINA_ESTOQUE = 60;
+  const totalPaginasEstoque = Math.max(1, Math.ceil(filtrados.length / ITENS_POR_PAGINA_ESTOQUE));
+  const paginaAtualEstoque = Math.min(paginaEstoque, totalPaginasEstoque);
+  const filtradosPagina = filtrados.slice(
+    (paginaAtualEstoque - 1) * ITENS_POR_PAGINA_ESTOQUE,
+    paginaAtualEstoque * ITENS_POR_PAGINA_ESTOQUE,
+  );
+
   const alertas = useMemo(() =>
     produtos.filter(p => p.active && p.stock_alert_qty != null && p.stock_qty <= (p.stock_alert_qty ?? 0)),
     [produtos]
@@ -715,16 +727,16 @@ export default function EstoquePage() {
             <div className="flex flex-col sm:flex-row gap-3 mb-5">
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-foreground/40" size={16} />
-                <input value={busca} onChange={e => setBusca(e.target.value)}
+                <input value={busca} onChange={e => { setBusca(e.target.value); setPaginaEstoque(1); }}
                   className="w-full pl-9 pr-3 py-2.5 bg-[var(--color-card)] border border-[var(--border-subtle)] rounded-lg text-sm text-foreground placeholder:text-foreground/40 focus:outline-none focus:border-gold"
                   placeholder="Buscar produto ou marca..." />
               </div>
-              <select value={catFiltro} onChange={e => setCatFiltro(e.target.value)}
+              <select value={catFiltro} onChange={e => { setCatFiltro(e.target.value); setPaginaEstoque(1); }}
                 className="bg-[var(--color-card)] border border-[var(--border-subtle)] rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-gold">
                 <option value="todas">Todas categorias</option>
                 {allCategories.map(c => <option key={c} value={c}>{c}</option>)}
               </select>
-              <select value={tipFiltro} onChange={e => setTipFiltro(e.target.value as any)}
+              <select value={tipFiltro} onChange={e => { setTipFiltro(e.target.value as any); setPaginaEstoque(1); }}
                 className="bg-[var(--color-card)] border border-[var(--border-subtle)] rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-gold">
                 <option value="todos">Todos os tipos</option>
                 <option value="insumo">Só insumos</option>
@@ -745,7 +757,7 @@ export default function EstoquePage() {
               <div className="text-center py-10 text-foreground/40">Carregando estoque...</div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {filtrados.map(p => {
+                {filtradosPagina.map(p => {
                   const badge = estoqueBadge(p);
                   return (
                     <CardGlass key={p.id} className={`p-4 ${!p.active || p.stock_qty <= 0 ? 'opacity-60 grayscale-[30%]' : ''}`}>
@@ -841,6 +853,35 @@ export default function EstoquePage() {
                     Nenhum produto encontrado.
                   </div>
                 )}
+              </div>
+            )}
+
+            {!loading && filtrados.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 mt-5">
+                <span className="text-xs text-foreground/60">
+                  Mostrando {(paginaAtualEstoque - 1) * ITENS_POR_PAGINA_ESTOQUE + 1}–
+                  {Math.min(paginaAtualEstoque * ITENS_POR_PAGINA_ESTOQUE, filtrados.length)} de{' '}
+                  {filtrados.length} produto(s)
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setPaginaEstoque(p => Math.max(1, p - 1))}
+                    disabled={paginaAtualEstoque <= 1}
+                    className="px-3 py-1.5 rounded-lg text-xs font-bold bg-foreground/5 text-foreground/70 hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    ← Anterior
+                  </button>
+                  <span className="text-xs font-bold text-foreground/70">
+                    Página {paginaAtualEstoque} de {totalPaginasEstoque}
+                  </span>
+                  <button
+                    onClick={() => setPaginaEstoque(p => Math.min(totalPaginasEstoque, p + 1))}
+                    disabled={paginaAtualEstoque >= totalPaginasEstoque}
+                    className="px-3 py-1.5 rounded-lg text-xs font-bold bg-foreground/5 text-foreground/70 hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    Próxima →
+                  </button>
+                </div>
               </div>
             )}
           </>

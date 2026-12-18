@@ -30,14 +30,13 @@ import type {
 } from '@/lib/gestao-types';
 import { supabase } from '@/lib/supabase';
 import { ROLES, getUserRole, getTrustedRole, getLowPrivilegeRole, fromDbRole, normalizeRole, isOwner } from '@/lib/auth';
+import { hojeBRT, mesBRT, mesBRTde, dataBRTde, partesBRT, periodoMesBRT, periodoSemanaBRT, periodoDoMes, formatarDataBR, nomeMesBR } from '@/lib/data-brt';
 
 const fmt = (v: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v);
 const fmtDate = (d: string) => {
   if (!d) return '—';
-  const clean = d.includes('T') ? d.slice(0, 10) : d;
-  const [ano, mes, dia] = clean.split('-');
-  if (!ano || !mes || !dia) return d;
-  return `${dia}/${mes}/${ano}`;
+  // Timestamp: o dia exibido é o dia BRT do instante, não o dia UTC do slice.
+  return formatarDataBR(dataBRTde(d)) || d;
 };
 
 type Aba = 'resumo' | 'fechamento' | 'recebiveis' | 'parcelas' | 'historico' | 'regras' | 'taxas' | 'vales';
@@ -61,137 +60,51 @@ function StatusBadge({ status }: { status: string }) {
   return <span className={`text-xs px-2.5 py-0.5 rounded-full font-medium ${cfg}`}>{label}</span>;
 }
 
-// Retorna início (segunda) e fim (domingo) da semana de uma data de referência
+// Retorna início (segunda) e fim (domingo) da semana BRT de uma data de referência
 function getSemanaRange(refDate: Date = new Date()): { inicio: string; fim: string; label: string } {
-  const d = new Date(refDate);
-  const day = d.getDay(); // 0 dom, 1 seg, ...
-  const diffToMonday = day === 0 ? -6 : 1 - day;
-  const monday = new Date(d);
-  monday.setDate(d.getDate() + diffToMonday);
-  monday.setHours(0, 0, 0, 0);
-
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-  sunday.setHours(23, 59, 59, 999);
-
-  const toIso = (dt: Date) => dt.toISOString().split('T')[0];
-  const toBr = (dt: Date) => dt.toLocaleDateString('pt-BR');
-
-  return {
-    inicio: toIso(monday),
-    fim: toIso(sunday),
-    label: `${toBr(monday)} a ${toBr(sunday)}`,
-  };
+  const { inicio, fim } = periodoSemanaBRT(refDate, 1);
+  return { inicio, fim, label: `${formatarDataBR(inicio)} a ${formatarDataBR(fim)}` };
 }
 
-// Retorna início e fim da quinzena com offset (1ª: 01 a 15, 2ª: 16 ao final do mês)
+// Retorna início e fim da quinzena com offset (1ª: 01 a 15, 2ª: 16 ao final do mês), em BRT
 function getQuinzenaRange(offset: number = 0): { inicio: string; fim: string; label: string } {
-  const hoje = new Date();
-  const currentQuinzenaIndex = hoje.getDate() <= 15 ? 0 : 1;
-  const totalQuinzenas = hoje.getFullYear() * 24 + hoje.getMonth() * 2 + currentQuinzenaIndex + offset;
-
+  const hoje = partesBRT();
+  const currentQuinzenaIndex = hoje.dia <= 15 ? 0 : 1;
+  const totalQuinzenas = hoje.ano * 24 + (hoje.mes - 1) * 2 + currentQuinzenaIndex + offset;
   const ano = Math.floor(totalQuinzenas / 24);
   const rem = ((totalQuinzenas % 24) + 24) % 24;
-  const mes = Math.floor(rem / 2);
+  const mes = Math.floor(rem / 2) + 1; // 1..12
   const qIndex = rem % 2; // 0 ou 1
-
-  const toIso = (dt: Date) => {
-    const y = dt.getFullYear();
-    const m = String(dt.getMonth() + 1).padStart(2, '0');
-    const day = String(dt.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  };
-  const toBr = (dt: Date) => dt.toLocaleDateString('pt-BR');
-
+  const nomeMes = nomeMesBR(ano, mes).slice(0, 3);
+  const mm = String(mes).padStart(2, '0');
   if (qIndex === 0) {
-    const inicio = new Date(ano, mes, 1);
-    const fim = new Date(ano, mes, 15);
-    const nomeMes = inicio.toLocaleDateString('pt-BR', { month: 'short' });
-    return {
-      inicio: toIso(inicio),
-      fim: toIso(fim),
-      label: `1ª Quinzena de ${nomeMes}/${ano} (${toBr(inicio)} a ${toBr(fim)})`,
-    };
-  } else {
-    const inicio = new Date(ano, mes, 16);
-    const fim = new Date(ano, mes + 1, 0);
-    const nomeMes = inicio.toLocaleDateString('pt-BR', { month: 'short' });
-    return {
-      inicio: toIso(inicio),
-      fim: toIso(fim),
-      label: `2ª Quinzena de ${nomeMes}/${ano} (${toBr(inicio)} a ${toBr(fim)})`,
-    };
+    const inicio = `${ano}-${mm}-01`;
+    const fim = `${ano}-${mm}-15`;
+    return { inicio, fim, label: `1ª Quinzena de ${nomeMes}/${ano} (${formatarDataBR(inicio)} a ${formatarDataBR(fim)})` };
   }
+  const inicio = `${ano}-${mm}-16`;
+  const fim = periodoDoMes(ano, mes).fim;
+  return { inicio, fim, label: `2ª Quinzena de ${nomeMes}/${ano} (${formatarDataBR(inicio)} a ${formatarDataBR(fim)})` };
 }
 
-// Retorna início e fim do mês com offset
+// Retorna início e fim do mês BRT com offset
 function getMesRange(offset: number = 0): { inicio: string; fim: string; label: string } {
-  const hoje = new Date();
-  const targetDate = new Date(hoje.getFullYear(), hoje.getMonth() + offset, 1);
-  const ano = targetDate.getFullYear();
-  const mes = targetDate.getMonth();
-
-  const inicio = new Date(ano, mes, 1);
-  const fim = new Date(ano, mes + 1, 0);
-
-  const toIso = (dt: Date) => {
-    const y = dt.getFullYear();
-    const m = String(dt.getMonth() + 1).padStart(2, '0');
-    const day = String(dt.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  };
-  const toBr = (dt: Date) => dt.toLocaleDateString('pt-BR');
-  const nomeMes = targetDate.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
-
-  return {
-    inicio: toIso(inicio),
-    fim: toIso(fim),
-    label: `${nomeMes.charAt(0).toUpperCase() + nomeMes.slice(1)} (${toBr(inicio)} a ${toBr(fim)})`,
-  };
+  const { inicio, fim, ano, mes } = periodoMesBRT(offset);
+  const nomeMes = nomeMesBR(ano, mes);
+  const labelMes = `${nomeMes.charAt(0).toUpperCase() + nomeMes.slice(1)} de ${ano}`;
+  return { inicio, fim, label: `${labelMes} (${formatarDataBR(inicio)} a ${formatarDataBR(fim)})` };
 }
 
 function getPeriodoPreset(tipo: 'esta_semana' | 'semana_passada' | 'proxima_semana' | 'este_mes' | 'mes_passado') {
-  const hoje = new Date();
-  if (tipo === 'esta_semana') {
-    return getSemanaRange(hoje);
+  const agora = new Date();
+  if (tipo === 'esta_semana') return getSemanaRange(agora);
+  if (tipo === 'semana_passada') return getSemanaRange(new Date(agora.getTime() - 7 * 86400000));
+  if (tipo === 'proxima_semana') return getSemanaRange(new Date(agora.getTime() + 7 * 86400000));
+  if (tipo === 'este_mes' || tipo === 'mes_passado') {
+    const { inicio, fim } = periodoMesBRT(tipo === 'este_mes' ? 0 : -1, agora);
+    return { inicio, fim, label: `${formatarDataBR(inicio)} a ${formatarDataBR(fim)}` };
   }
-  if (tipo === 'semana_passada') {
-    const d = new Date(hoje);
-    d.setDate(d.getDate() - 7);
-    return getSemanaRange(d);
-  }
-  if (tipo === 'proxima_semana') {
-    const d = new Date(hoje);
-    d.setDate(d.getDate() + 7);
-    return getSemanaRange(d);
-  }
-  if (tipo === 'este_mes') {
-    const y = hoje.getFullYear();
-    const m = hoje.getMonth();
-    const pri = new Date(y, m, 1);
-    const ult = new Date(y, m + 1, 0);
-    const toIso = (dt: Date) => dt.toISOString().split('T')[0];
-    const toBr = (dt: Date) => dt.toLocaleDateString('pt-BR');
-    return {
-      inicio: toIso(pri),
-      fim: toIso(ult),
-      label: `${toBr(pri)} a ${toBr(ult)}`,
-    };
-  }
-  if (tipo === 'mes_passado') {
-    const y = hoje.getFullYear();
-    const m = hoje.getMonth() - 1;
-    const pri = new Date(y, m, 1);
-    const ult = new Date(y, m + 1, 0);
-    const toIso = (dt: Date) => dt.toISOString().split('T')[0];
-    const toBr = (dt: Date) => dt.toLocaleDateString('pt-BR');
-    return {
-      inicio: toIso(pri),
-      fim: toIso(ult),
-      label: `${toBr(pri)} a ${toBr(ult)}`,
-    };
-  }
-  return getSemanaRange(hoje);
+  return getSemanaRange(agora);
 }
 
 // Analisador do status de carência D+30 para recebíveis
@@ -204,7 +117,7 @@ function getD30Status(item: { due_date: string; payment_method: FormaPagamento; 
       cor: 'text-black italic bg-emerald-500/10 border-emerald-500/20' 
     };
   }
-  const hoje = new Date().toISOString().split('T')[0];
+  const hoje = hojeBRT();
   if (item.payment_method === 'CREDITO') {
     if (item.due_date <= hoje) {
       return { 
@@ -696,10 +609,10 @@ export default function ComissoesPage() {
         .flatMap(c => c.parcelas ?? [])
         .filter(p => p.status === 'PENDING')
         .reduce((s, p) => s + p.amount, 0);
-      const mesAtual = new Date().toISOString().slice(0, 7);
+      const mesAtual = mesBRT();
       const pagaMes = coms
         .flatMap(c => c.parcelas ?? [])
-        .filter(p => p.status === 'PAID' && (p.paid_at ?? '').slice(0, 7) === mesAtual)
+        .filter(p => p.status === 'PAID' && mesBRTde(p.paid_at) === mesAtual)
         .reduce((s, p) => s + p.amount, 0);
       const regrasDoProf = regras.filter(r => r.professional_id === prof.id && !!r.service_id);
       return { prof, totalPendente, pagaMes, qtdRegras: regrasDoProf.length, qtdComs: coms.length };
@@ -910,12 +823,12 @@ export default function ComissoesPage() {
 
   // KPIs
   const totalPendente = parcelas.reduce((s, p) => s + p.amount, 0);
-  const mesAtual = new Date().toISOString().slice(0, 7);
-  const comissoesMesAtual = comissoes.filter(c => c.created_at.slice(0, 7) === mesAtual);
+  const mesAtual = mesBRT();
+  const comissoesMesAtual = comissoes.filter(c => mesBRTde(c.created_at) === mesAtual);
   const totalFaturamentoMes = comissoesMesAtual.reduce((s, c) => s + c.total_amount, 0);
   const totalPagoMes = comissoes
     .flatMap(c => c.parcelas ?? [])
-    .filter(p => p.status === 'PAID' && (p.paid_at ?? '').slice(0, 7) === mesAtual)
+    .filter(p => p.status === 'PAID' && mesBRTde(p.paid_at) === mesAtual)
     .reduce((s, p) => s + p.amount, 0);
   const vencidas = parcelas.filter(p => isVencida(p.due_date)).length;
 

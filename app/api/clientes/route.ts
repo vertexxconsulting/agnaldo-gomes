@@ -9,6 +9,8 @@ export async function GET(req: Request) {
 
   const { searchParams } = new URL(req.url);
   const search = searchParams.get('search');
+  // fields=basico: telas que só mostram nomes não baixam CPF/e-mail/endereço
+  const colunas = searchParams.get('fields') === 'basico' ? 'id, name, phone, birth_date' : '*';
 
   try {
     const supabase = await getSupabaseServiceClient();
@@ -16,7 +18,7 @@ export async function GET(req: Request) {
     if (search && search.trim()) {
       const termo = search.trim();
       const cleanPhone = termo.replace(/\D/g, '');
-      let query = supabase.from('salon_customers').select('*');
+      let query = supabase.from('salon_customers').select(colunas);
       if (cleanPhone.length >= 4) {
         query = query.or(`name.ilike.%${termo}%,phone.ilike.%${cleanPhone}%,cpf.ilike.%${termo}%`);
       } else {
@@ -44,7 +46,7 @@ export async function GET(req: Request) {
       const from = i * 1000;
       return supabase
         .from('salon_customers')
-        .select('*')
+        .select(colunas)
         .order('name')
         .range(from, from + 999);
     });
@@ -127,38 +129,64 @@ export async function DELETE(req: Request) {
 
     const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
     if (!isUUID) {
-      return NextResponse.json({ success: true, message: 'Mock id ignorado' });
+      return NextResponse.json({ error: 'ID do cliente inválido.' }, { status: 400 });
     }
 
     const supabase = await getSupabaseServiceClient();
 
-    // 1. Excluir agendamentos do cliente para evitar violação de FK
-    const { error: agError } = await supabase
-      .from('salon_appointments')
-      .delete()
-      .eq('customer_id', id);
-
-    if (agError) {
-      console.error('[api/clientes] Erro ao excluir agendamentos do cliente:', agError);
-      return NextResponse.json({ error: `Erro ao remover agendamentos vinculados: ${agError.message}` }, { status: 500 });
+    // Fase 5A — escolha documentada: BLOQUEIO com histórico, sem soft
+    // delete. Apagar cliente apagava todos os agendamentos (e, em
+    // cascata lógica, comissões/caixa ligados a eles). Soft delete foi
+    // descartado por ora: não há coluna deleted_at e as listagens
+    // (fetchClientes/GET) não filtram — o cliente "apagado" reapareceria.
+    // Cliente com qualquer agendamento (histórico/financeiro) ou
+    // registro de noiva não é apagado; sem histórico, apaga de verdade.
+    const [agRes, noivaRes] = await Promise.all([
+      supabase
+        .from('salon_appointments')
+        .select('id', { count: 'exact', head: true })
+        .eq('customer_id', id),
+      supabase
+        .from('salon_bride_appointments')
+        .select('id', { count: 'exact', head: true })
+        .eq('customer_id', id),
+    ]);
+    if (agRes.error) {
+      console.error('[api/clientes] Erro ao verificar histórico do cliente:', agRes.error);
+      return NextResponse.json({ error: 'Não foi possível verificar o histórico do cliente.' }, { status: 500 });
+    }
+    // Tabela de noivas pode não existir em banco antigo: só bloqueia se contou.
+    const qtdAgendamentos = agRes.count ?? 0;
+    const qtdNoivas = noivaRes.error ? 0 : (noivaRes.count ?? 0);
+    if (qtdAgendamentos > 0 || qtdNoivas > 0) {
+      return NextResponse.json(
+        {
+          error: 'Cliente com histórico não pode ser apagado (agendamentos/financeiro seriam perdidos). Cancele os agendamentos futuros e mantenha o cadastro.',
+          agendamentos: qtdAgendamentos,
+          registros_noiva: qtdNoivas,
+        },
+        { status: 409 },
+      );
     }
 
-    // 2. Excluir o cliente
-    const { error } = await supabase
+    const { data: apagados, error } = await supabase
       .from('salon_customers')
       .delete()
-      .eq('id', id);
+      .eq('id', id)
+      .select('id');
 
     if (error) {
       console.error('[api/clientes] Erro ao excluir cliente:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: 'Não foi possível excluir o cliente.' }, { status: 500 });
+    }
+    if (!apagados || apagados.length === 0) {
+      return NextResponse.json({ error: 'Cliente não encontrado.' }, { status: 404 });
     }
 
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, excluidos: apagados.length });
   } catch (err) {
     console.error('[api/clientes] Erro inesperado ao excluir:', err);
-    const message = err instanceof Error ? err.message : 'Erro interno';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: 'Erro interno ao excluir cliente.' }, { status: 500 });
   }
 }
 

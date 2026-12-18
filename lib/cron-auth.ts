@@ -1,6 +1,10 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { requireAdminAuth } from '@/lib/api-auth';
 
+// Data BRT vem do helper único (lib/data-brt); re-exportado aqui porque os
+// crons já importam daqui. Não reimplementar offset fixo de -3h.
+export { hojeBRT, somarDias } from '@/lib/data-brt';
+
 /**
  * Autorização para endpoints de cron/manual (fail-closed):
  * 1. Vercel Cron envia `Authorization: Bearer $CRON_SECRET`
@@ -65,16 +69,4 @@ export function headersPropagacaoCron(req: Request): Record<string, string> {
 
 export async function autorizadoCron(req: Request): Promise<boolean> {
   return (await autorizacaoCron(req)) !== null;
-}
-
-/** Data de hoje em BRT (UTC-3) como ISO YYYY-MM-DD */
-export function hojeBRT(): string {
-  const agora = new Date(Date.now() - 3 * 60 * 60 * 1000);
-  return agora.toISOString().slice(0, 10);
-}
-
-export function somarDias(iso: string, dias: number): string {
-  const d = new Date(`${iso}T12:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + dias);
-  return d.toISOString().slice(0, 10);
 }

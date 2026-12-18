@@ -1,5 +1,6 @@
 'use client';
 
+import { hojeBRT } from '@/lib/data-brt';
 import { useState, useEffect } from 'react';
 import { Button } from "@/components/Button";
 import { CardGlass } from "@/components/CardGlass";
@@ -175,7 +176,7 @@ export default function PerfilClientePage() {
     );
   }
 
-  const hoje = new Date().toISOString().split('T')[0];
+  const hoje = hojeBRT();
   const futuros = agendamentos.filter(a => a.data >= hoje && a.status !== 'cancelado');
   const passados = agendamentos.filter(a => a.data < hoje || a.status === 'cancelado');
 

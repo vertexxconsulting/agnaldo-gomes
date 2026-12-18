@@ -9,6 +9,7 @@
  */
 import { supabase } from './supabase';
 import { ordenarProfissionais } from './profissionais-ordem';
+import { hojeBRT, somarDias } from './data-brt';
 import type {
   Cliente, Profissional, Servico, ProfissionalServico,
   Agendamento, BloqueioAgenda, StatusAgendamento, CanalAgendamento,
@@ -260,9 +261,11 @@ function mapBloqueio(r: Row): BloqueioAgenda {
 
 // ── CLIENTES ─────────────────────────────────────────────
 
-export async function fetchClientes(): Promise<Cliente[]> {
+export async function fetchClientes(opts?: { basico?: boolean }): Promise<Cliente[]> {
+  // basico: só id/nome/telefone/nascimento (telas que só mostram nomes) —
+  // não baixa CPF/e-mail/endereço da base inteira (fase 5).
   try {
-    const res = await fetch('/api/clientes');
+    const res = await fetch(opts?.basico ? '/api/clientes?fields=basico' : '/api/clientes');
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data)) {
@@ -289,7 +292,7 @@ export async function fetchClientes(): Promise<Cliente[]> {
     const from = i * 1000;
     return supabase
       .from(TBL.clientes)
-      .select('*')
+      .select(opts?.basico ? 'id, name, phone, birth_date' : '*')
       .order('name')
       .range(from, from + 999);
   });
@@ -426,18 +429,23 @@ export async function fetchProfissionalServico(): Promise<ProfissionalServico[]>
 
 export async function fetchAgendamentos(filtro?: {
   data?: string;
+  data_inicio?: string;
+  data_fim?: string;
   profissional_id?: string;
   status?: string;
 }): Promise<Agendamento[]> {
+  // Período sempre delimitado (fase 5): sem filtro de data, janela padrão
+  // hoje-90d..hoje+180d em BRT — fim da busca ilimitada cortada em 1000
+  // linhas pelo PostgREST sem avisar. Dentro do período, pagina até o fim.
+  const hoje = hojeBRT();
+  const dataInicio = filtro?.data || filtro?.data_inicio || somarDias(hoje, -90);
+  const dataFim = filtro?.data || filtro?.data_fim || somarDias(hoje, 180);
   try {
-    let url = '/api/agendamentos/admin';
     const params = new URLSearchParams();
-    if (filtro?.data) params.append('data', filtro.data);
+    params.append('data_inicio', dataInicio);
+    params.append('data_fim', dataFim);
     if (filtro?.profissional_id) params.append('profissional_id', filtro.profissional_id);
-    const qs = params.toString();
-    if (qs) url += `?${qs}`;
-
-    const res = await fetch(url);
+    const res = await fetch(`/api/agendamentos/admin?${params.toString()}`);
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data)) {
@@ -450,28 +458,32 @@ export async function fetchAgendamentos(filtro?: {
     console.warn('[fetchAgendamentos] API server falhou, tentando client-side:', err);
   }
 
-  let query = supabase.from(TBL.agendamentos).select('*')
-    .order('date', { ascending: false })
-    .order('start_time');
-
-  if (filtro?.data) query = query.eq('date', filtro.data);
-  if (filtro?.profissional_id) query = query.eq('professional_id', filtro.profissional_id);
-  if (filtro?.status) {
-    const st = STATUS_TO_DB[filtro.status as StatusAgendamento];
-    if (st) query = query.eq('status', st);
+  const all: any[] = [];
+  for (let from = 0; ; from += 1000) {
+    let query = supabase.from(TBL.agendamentos).select('*')
+      .gte('date', dataInicio).lte('date', dataFim)
+      .order('date', { ascending: false })
+      .order('start_time')
+      .range(from, from + 999);
+    if (filtro?.profissional_id) query = query.eq('professional_id', filtro.profissional_id);
+    if (filtro?.status) {
+      const st = STATUS_TO_DB[filtro.status as StatusAgendamento];
+      if (st) query = query.eq('status', st);
+    }
+    const { data, error } = await query;
+    if (error) {
+      logSupabaseError('[supabase] fetchAgendamentos error:', error);
+      return all.map(mapAgendamento);
+    }
+    all.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
   }
-
-  const { data, error } = await query;
-  if (error) {
-    logSupabaseError('[supabase] fetchAgendamentos error:', error);
-    return [];
-  }
-  return (data ?? []).map(mapAgendamento);
+  return all.map(mapAgendamento);
 }
 
 export async function fetchPendenciasAgendamentosProfissional(profId: string): Promise<Agendamento[]> {
   try {
-    const hoje = new Date().toISOString().split('T')[0];
+    const hoje = hojeBRT();
     const { data, error } = await supabase
       .from(TBL.agendamentos)
       .select('*')
@@ -554,6 +566,13 @@ export async function fetchBloqueios(data?: string): Promise<BloqueioAgenda[]> {
 
 // ── MUTATIONS ────────────────────────────────────────────
 
+/**
+ * Escrita de agendamento SÓ pela API (fase 5A): sem fallback de insert
+ * direto pelo navegador — se a API recusa (409 conflito/bloqueio, 403,
+ * 400), o erro é devolvido como null, nunca contornado pulando as
+ * validações do servidor. `idempotency_key` opcional: mesma chave =
+ * mesmo agendamento (retry/duplo clique não duplica).
+ */
 export async function criarAgendamento(payload: {
   cliente_id: string;
   profissional_id: string;
@@ -566,6 +585,8 @@ export async function criarAgendamento(payload: {
   allow_overlap?: boolean;
   auxiliares_ids?: string[];
   sub_servicos?: any[];
+  idempotency_key?: string;
+  duracao_min?: number;
 }): Promise<{ id: string; allow_overlap?: boolean } | null> {
   try {
     const res = await fetch('/api/agendamentos/admin', {
@@ -573,66 +594,25 @@ export async function criarAgendamento(payload: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (res.ok) {
-      const resp = await res.json();
-      if (resp?.agendamento?.id) {
-        return {
-          id: resp.agendamento.id,
-          allow_overlap: Boolean(resp.agendamento.allow_overlap ?? payload.allow_overlap),
-        };
-      }
-      if (Array.isArray(resp?.agendamentos) && resp.agendamentos[0]?.id) {
-        return {
-          id: resp.agendamentos[0].id,
-          allow_overlap: Boolean(resp.agendamentos[0].allow_overlap ?? payload.allow_overlap),
-        };
-      }
+    if (!res.ok) {
+      const erro = await res.json().catch(() => null);
+      console.warn('[criarAgendamento] API recusou:', res.status, erro?.error || '');
+      return null;
     }
+    const resp = await res.json();
+    const ag = resp?.agendamento ?? (Array.isArray(resp?.agendamentos) ? resp.agendamentos[0] : null);
+    if (ag?.id) {
+      return { id: ag.id, allow_overlap: Boolean(ag.allow_overlap ?? payload.allow_overlap) };
+    }
+    console.warn('[criarAgendamento] API respondeu sem agendamento:', resp);
+    return null;
   } catch (err) {
-    console.warn('[criarAgendamento] API server falhou, tentando client-side:', err);
-  }
-
-  const dbStatus = payload.status
-    ? (STATUS_TO_DB[payload.status as StatusAgendamento] ?? payload.status)
-    : 'CONFIRMED';
-
-  const insertRow: Row = {
-    customer_id: payload.cliente_id,
-    professional_id: payload.profissional_id,
-    service_id: payload.servico_id,
-    date: payload.data,
-    start_time: payload.hora_inicio,
-    end_time: payload.hora_fim,
-    channel: CANAL_TO_DB[payload.canal || 'recepcao'],
-    status: dbStatus,
-    allow_overlap: Boolean(payload.allow_overlap),
-  };
-
-  if (Array.isArray(payload.auxiliares_ids) && payload.auxiliares_ids.length > 0) {
-    insertRow.assistant_ids = payload.auxiliares_ids;
-  }
-
-  if (payload.allow_overlap || (Array.isArray(payload.auxiliares_ids) && payload.auxiliares_ids.length > 0)) {
-    const subs = Array.isArray(payload.sub_servicos) ? [...payload.sub_servicos] : [];
-    const meta: Record<string, any> = { _meta: true };
-    if (payload.allow_overlap) meta.allow_overlap = true;
-    if (Array.isArray(payload.auxiliares_ids) && payload.auxiliares_ids.length > 0) {
-      meta.auxiliares_ids = payload.auxiliares_ids;
-    }
-    insertRow.sub_services = [...subs.filter((s: any) => !s?._meta), meta];
-  } else if (Array.isArray(payload.sub_servicos) && payload.sub_servicos.length > 0) {
-    insertRow.sub_services = payload.sub_servicos;
-  }
-
-  const { data, error } = await supabase.from(TBL.agendamentos).insert(insertRow).select('id').single();
-
-  if (error) {
-    logSupabaseError('[supabase] criarAgendamento error:', error);
+    console.warn('[criarAgendamento] API indisponível:', err);
     return null;
   }
-  return { id: data.id, allow_overlap: Boolean(payload.allow_overlap) };
 }
 
+/** Só pela API; false quando o servidor recusa (transição inválida etc.). */
 export async function atualizarStatusAgendamento(id: string, status: string): Promise<boolean> {
   try {
     const res = await fetch('/api/agendamentos/admin', {
@@ -640,30 +620,19 @@ export async function atualizarStatusAgendamento(id: string, status: string): Pr
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, status }),
     });
-    if (res.ok) return true;
+    if (!res.ok) {
+      const erro = await res.json().catch(() => null);
+      console.warn('[atualizarStatusAgendamento] API recusou:', res.status, erro?.error || '');
+      return false;
+    }
+    return true;
   } catch (err) {
-    console.warn('[atualizarStatusAgendamento] API server falhou, tentando client-side:', err);
-  }
-
-  const dbStatus = STATUS_TO_DB[status as StatusAgendamento] ?? status;
-  const patch: Row = { status: dbStatus };
-
-  if (dbStatus === 'CANCELLED') {
-    patch.cancelado_em = new Date().toISOString();
-  }
-
-  const { error } = await supabase
-    .from(TBL.agendamentos)
-    .update(patch)
-    .eq('id', id);
-
-  if (error) {
-    logSupabaseError(`[supabase] atualizarStatusAgendamento(${id}) error:`, error);
+    console.warn('[atualizarStatusAgendamento] API indisponível:', err);
     return false;
   }
-  return true;
 }
 
+/** Só pela API (o servidor preserva o _meta existente); false se recusar. */
 export async function atualizarProcedimentoCadeiraAgendamento(params: {
   id: string;
   servico_id: string;
@@ -677,39 +646,19 @@ export async function atualizarProcedimentoCadeiraAgendamento(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     });
-    if (res.ok) return true;
-  } catch (err) {
-    console.warn('[atualizarProcedimentoCadeiraAgendamento] API server falhou:', err);
-  }
-
-  // Buscar agendamento atual para preservar _meta (insumos_procedimento) nos sub_services
-  let metaItems: any[] = [];
-  try {
-    const { data: current } = await supabase
-      .from(TBL.agendamentos)
-      .select('sub_services')
-      .eq('id', params.id)
-      .maybeSingle();
-    if (current?.sub_services && Array.isArray(current.sub_services)) {
-      metaItems = current.sub_services.filter((s: any) => s?._meta);
+    if (!res.ok) {
+      const erro = await res.json().catch(() => null);
+      console.warn('[atualizarProcedimentoCadeiraAgendamento] API recusou:', res.status, erro?.error || '');
+      return false;
     }
+    return true;
   } catch (err) {
-    console.warn('[atualizarProcedimentoCadeiraAgendamento] não foi possível ler _meta atual:', err);
+    console.warn('[atualizarProcedimentoCadeiraAgendamento] API indisponível:', err);
+    return false;
   }
-
-  const subServicosComMeta = params.sub_servicos ? [...params.sub_servicos, ...metaItems] : undefined;
-
-  const patch: Row = {
-    service_id: params.servico_id,
-  };
-  if (subServicosComMeta) patch.sub_services = subServicosComMeta;
-  if (params.total_amount != null) patch.total_amount = params.total_amount;
-  if (params.product_cost != null) patch.product_cost = params.product_cost;
-
-  const { error } = await supabase.from(TBL.agendamentos).update(patch).eq('id', params.id);
-  return !error;
 }
 
+/** Só pela API; false se recusar. */
 export async function atualizarConfiguracaoAgendamentoCadeira(params: {
   id: string;
   allow_overlap?: boolean;
@@ -721,19 +670,19 @@ export async function atualizarConfiguracaoAgendamentoCadeira(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: params.id, allow_overlap: params.allow_overlap, auxiliares_ids: params.auxiliares_ids }),
     });
-    if (res.ok) return true;
+    if (!res.ok) {
+      const erro = await res.json().catch(() => null);
+      console.warn('[atualizarConfiguracaoAgendamentoCadeira] API recusou:', res.status, erro?.error || '');
+      return false;
+    }
+    return true;
   } catch (err) {
-    console.warn('[atualizarConfiguracaoAgendamentoCadeira] API server falhou:', err);
+    console.warn('[atualizarConfiguracaoAgendamentoCadeira] API indisponível:', err);
+    return false;
   }
-
-  const patch: Row = {};
-  if (params.allow_overlap !== undefined) patch.allow_overlap = params.allow_overlap;
-  if (params.auxiliares_ids !== undefined) patch.assistant_ids = params.auxiliares_ids;
-
-  const { error } = await supabase.from(TBL.agendamentos).update(patch).eq('id', params.id);
-  return !error;
 }
 
+/** Só pela API; false se recusar (sem delete direto pelo navegador). */
 export async function excluirAgendamentoAdmin(id: string): Promise<boolean> {
   try {
     const res = await fetch('/api/agendamentos/admin', {
@@ -741,12 +690,16 @@ export async function excluirAgendamentoAdmin(id: string): Promise<boolean> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, modo: 'apenas_dia', excluir_atual: true }),
     });
-    if (res.ok) return true;
+    if (!res.ok) {
+      const erro = await res.json().catch(() => null);
+      console.warn('[excluirAgendamentoAdmin] API recusou:', res.status, erro?.error || '');
+      return false;
+    }
+    return true;
   } catch (err) {
-    console.warn('[excluirAgendamentoAdmin] API server falhou:', err);
+    console.warn('[excluirAgendamentoAdmin] API indisponível:', err);
+    return false;
   }
-  const { error } = await supabase.from(TBL.agendamentos).delete().eq('id', id);
-  return !error;
 }
 
 export async function finalizarRecebimentoAgendamento(params: {
@@ -1469,13 +1422,12 @@ export async function salvarProdutoEstoque(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, ...row }),
       });
+      const json = await res.json().catch(() => ({}));
       if (res.ok) return { ok: true, id };
-    } catch (err) {
-      console.warn('[salvarProdutoEstoque update] API server falhou, tentando client-side:', err);
+      return { ok: false, error: json?.error || `Erro ${res.status} ao salvar produto` };
+    } catch (err: any) {
+      return { ok: false, error: err.message };
     }
-    const { error } = await supabase.from(TBL_INV.inventory).update(row).eq('id', id);
-    if (error) { logSupabaseError('[salvarProdutoEstoque update]', error); return { ok: false, error: error.message }; }
-    return { ok: true, id };
   }
   try {
     const res = await fetch('/api/admin/estoque', {
@@ -1483,16 +1435,12 @@ export async function salvarProdutoEstoque(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(row),
     });
-    if (res.ok) {
-      const json = await res.json();
-      return { ok: true, id: json.id };
-    }
-  } catch (err) {
-    console.warn('[salvarProdutoEstoque insert] API server falhou, tentando client-side:', err);
+    const json = await res.json().catch(() => ({}));
+    if (res.ok) return { ok: true, id: json.id };
+    return { ok: false, error: json?.error || `Erro ${res.status} ao criar produto` };
+  } catch (err: any) {
+    return { ok: false, error: err.message };
   }
-  const { data, error } = await supabase.from(TBL_INV.inventory).insert(row).select('id').single();
-  if (error) { logSupabaseError('[salvarProdutoEstoque insert]', error); return { ok: false, error: error.message }; }
-  return { ok: true, id: data?.id };
 }
 
 export async function atualizarProdutoEstoqueParcial(id: string, payload: Partial<ProdutoEstoque>): Promise<{ ok: boolean; error?: string }> {
@@ -1502,60 +1450,49 @@ export async function atualizarProdutoEstoqueParcial(id: string, payload: Partia
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, ...payload }),
     });
+    const json = await res.json().catch(() => ({}));
     if (res.ok) return { ok: true };
-  } catch (err) {
-    console.warn('[atualizarProdutoEstoqueParcial] API server falhou, tentando client-side:', err);
+    return { ok: false, error: json?.error || `Erro ${res.status} ao atualizar produto` };
+  } catch (err: any) {
+    return { ok: false, error: err.message };
   }
-  const { error } = await supabase.from(TBL_INV.inventory).update(payload).eq('id', id);
-  if (error) { logSupabaseError('[atualizarProdutoEstoqueParcial]', error); return { ok: false, error: error.message }; }
-  return { ok: true };
 }
 
-/** Registra movimentação de estoque e atualiza stock_qty */
+/**
+ * Registra movimentação de estoque NO SERVIDOR (fase 5):
+ * POST /api/admin/estoque/movimentacao — transação, saldo checado
+ * (409 se insuficiente, nada gravado), idempotência por comanda e
+ * autor da sessão. Erro volta honesto em { ok:false, error, code }.
+ */
 export async function registrarMovimentacao(
   inventoryId: string,
   type: MovimentacaoEstoque['type'],
   qty: number,
-  opts?: { appointmentId?: string; notes?: string; createdBy?: string; unitCost?: number }
-): Promise<{ ok: boolean; error?: string }> {
-  // Calcula delta: IN = positivo, saídas = negativo
-  const delta = type === 'IN' ? qty : -Math.abs(qty);
-
-  const movRow: any = {
-    inventory_id: inventoryId,
-    type,
-    qty: Math.abs(qty),
-    unit_cost: opts?.unitCost ?? null,
-    appointment_id: opts?.appointmentId ?? null,
-    notes: opts?.notes ?? null,
-    created_by: opts?.createdBy ?? null,
-  };
-
-  let { error: movErr } = await supabase.from(TBL_INV.movements).insert(movRow);
-  if (movErr && movErr.message?.includes('created_by')) {
-    delete movRow.created_by;
-    if (opts?.createdBy) {
-      movRow.notes = movRow.notes ? `[Resp: ${opts.createdBy}] ${movRow.notes}` : `[Resp: ${opts.createdBy}]`;
+  opts?: { appointmentId?: string; notes?: string; createdBy?: string; unitCost?: number; motivo?: string; permitirSaldoNegativo?: boolean }
+): Promise<{ ok: boolean; error?: string; code?: string; duplicate?: boolean }> {
+  try {
+    const res = await fetch('/api/admin/estoque/movimentacao', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        inventory_id: inventoryId,
+        type,
+        qty: Math.abs(qty),
+        appointment_id: opts?.appointmentId ?? null,
+        notes: opts?.notes ?? null,
+        unit_cost: opts?.unitCost ?? null,
+        motivo: opts?.motivo ?? null,
+        permitir_saldo_negativo: opts?.permitirSaldoNegativo === true,
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: json?.error || `Erro ${res.status} ao registrar movimentação`, code: json?.code };
     }
-    const retry = await supabase.from(TBL_INV.movements).insert(movRow);
-    movErr = retry.error;
+    return { ok: true, duplicate: json.duplicate === true };
+  } catch (err: any) {
+    return { ok: false, error: err.message };
   }
-
-  if (movErr) { logSupabaseError('[registrarMovimentacao insert]', movErr); return { ok: false, error: movErr.message }; }
-
-  // Atualiza stock
-  const { error: updErr } = await supabase.rpc('increment_inventory_stock', {
-    p_id: inventoryId,
-    p_delta: delta,
-  }).maybeSingle();
-
-  // Se RPC não existe, faz update manual
-  if (updErr) {
-    const { data: current } = await supabase.from(TBL_INV.inventory).select('stock_qty').eq('id', inventoryId).single();
-    const newQty = Math.max(0, Number(current?.stock_qty ?? 0) + delta);
-    await supabase.from(TBL_INV.inventory).update({ stock_qty: newQty }).eq('id', inventoryId);
-  }
-  return { ok: true };
 }
 
 /**
@@ -2210,63 +2147,51 @@ export async function fetchParcelasPendentes(professionalId?: string): Promise<(
     .filter((parcela: any) => !professionalId || parcela.professional_id === professionalId);
 }
 
-/** Marca parcela como paga */
-export async function pagarParcela(parcelaId: string): Promise<{ ok: boolean; error?: string }> {
+/**
+ * Marca parcela como paga NO SERVIDOR (fase 5): POST
+ * /api/admin/pagamentos/parcela confere estado (só PENDING → PAID,
+ * re-pagar é idempotente), grava autor da sessão, recalcula o status
+ * da comissão e lança a saída no caixa aberto (idempotente por
+ * parcela). Nenhum update direto pelo navegador.
+ */
+export async function pagarParcela(parcelaId: string): Promise<{ ok: boolean; error?: string; alreadyPaid?: boolean; caixaLancado?: boolean; caixaAviso?: string | null }> {
   try {
-    const { error } = await supabase.from(TBL_COM.installments)
-      .update({ status: 'PAID', paid_at: new Date().toISOString() })
-      .eq('id', parcelaId);
-    if (error) { logSupabaseError('[pagarParcela]', error); return { ok: false, error: error.message }; }
-
-    // Verifica se todas as parcelas da comissão foram pagas
-    const { data: parc } = await supabase.from(TBL_COM.installments)
-      .select('commission_id, status')
-      .eq('id', parcelaId)
-      .single();
-    if (parc?.commission_id) {
-      const { data: todas } = await supabase.from(TBL_COM.installments)
-        .select('status')
-        .eq('commission_id', parc.commission_id);
-      const todasPagas = (todas ?? []).every((p: any) => p.status === 'PAID');
-      const algumaPaga = (todas ?? []).some((p: any) => p.status === 'PAID');
-      await supabase.from(TBL_COM.commissions)
-        .update({ status: todasPagas ? 'PAID' : algumaPaga ? 'PARTIAL' : 'PENDING' })
-        .eq('id', parc.commission_id);
+    const res = await fetch('/api/admin/pagamentos/parcela', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parcelaId }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: json?.error || `Erro ${res.status} ao pagar parcela` };
     }
-    return { ok: true };
+    return {
+      ok: true,
+      alreadyPaid: json.alreadyPaid === true,
+      caixaLancado: json.caixaLancado === true,
+      caixaAviso: json.caixaAviso ?? null,
+    };
   } catch (err: any) {
     return { ok: false, error: err.message };
   }
 }
 
-/** Marca um lote de parcelas como pago de uma vez só (Fechamento Semanal) */
+/**
+ * Marca um lote de parcelas como pago (Fechamento Semanal) chamando a
+ * rota do servidor parcela a parcela (fase 5) — estado, autor, caixa e
+ * idempotência valem para o lote também. Erros voltam nomeados.
+ */
 export async function pagarLoteParcelas(parcelaIds: string[]): Promise<{ ok: boolean; error?: string }> {
   if (parcelaIds.length === 0) return { ok: true };
-  try {
-    const now = new Date().toISOString();
-    const { error } = await supabase.from(TBL_COM.installments)
-      .update({ status: 'PAID', paid_at: now })
-      .in('id', parcelaIds);
-    if (error) { logSupabaseError('[pagarLoteParcelas]', error); return { ok: false, error: error.message }; }
-
-    const { data: parcs } = await supabase.from(TBL_COM.installments)
-      .select('commission_id')
-      .in('id', parcelaIds);
-    const comIds = Array.from(new Set((parcs ?? []).map((p: any) => p.commission_id).filter(Boolean)));
-    for (const comId of comIds) {
-      const { data: todas } = await supabase.from(TBL_COM.installments)
-        .select('status')
-        .eq('commission_id', comId);
-      const todasPagas = (todas ?? []).every((p: any) => p.status === 'PAID');
-      const algumaPaga = (todas ?? []).some((p: any) => p.status === 'PAID');
-      await supabase.from(TBL_COM.commissions)
-        .update({ status: todasPagas ? 'PAID' : algumaPaga ? 'PARTIAL' : 'PENDING' })
-        .eq('id', comId);
-    }
-    return { ok: true };
-  } catch (err: any) {
-    return { ok: false, error: err.message };
+  const falhas: string[] = [];
+  for (const id of parcelaIds) {
+    const res = await pagarParcela(id);
+    if (!res.ok) falhas.push(res.error || id);
   }
+  if (falhas.length > 0) {
+    return { ok: false, error: `${falhas.length} parcela(s) não pagas: ${falhas[0]}` };
+  }
+  return { ok: true };
 }
 
 /**
