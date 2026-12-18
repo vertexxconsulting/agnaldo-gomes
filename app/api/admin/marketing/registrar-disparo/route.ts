@@ -1,8 +1,11 @@
 import { NextResponse } from 'next/server';
 import { hojeBRT } from '@/lib/cron-auth';
 import { registrarDisparoHoje } from '@/lib/marketing-control';
+import { requireAuth } from '@/lib/api-auth';
 
 export async function POST(req: Request) {
+  const auth = await requireAuth(['studio_admin', 'studio_secretaria']);
+  if (auth.error) return auth.error;
   try {
     const { chaveUnica, dataISO } = await req.json();
     if (!chaveUnica) {

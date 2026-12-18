@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase-admin';
+import { requireAcademyAuth } from '@/lib/api-auth';
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAcademyAuth();
+  if (auth.error) return auth.error;
   try {
     const { id } = await params;
     const { data, error } = await supabaseAdmin
@@ -18,6 +21,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 }
 
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAcademyAuth();
+  if (auth.error) return auth.error;
   try {
     const { id } = await params;
     const body = await req.json();
@@ -50,6 +55,8 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 }
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAcademyAuth();
+  if (auth.error) return auth.error;
   try {
     const { id } = await params;
     const { error } = await supabaseAdmin

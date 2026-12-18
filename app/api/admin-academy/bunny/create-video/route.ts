@@ -1,13 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createHash } from 'crypto';
 import { requireAcademyAuth } from '@/lib/api-auth';
 
 export async function POST(req: NextRequest) {
-  try {
-    const admin = await requireAcademyAuth();
-    if (!admin) {
-      return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
-    }
+  const admin = await requireAcademyAuth();
+  if (admin.error) return admin.error;
 
+  try {
     const { title } = await req.json();
 
     const libraryId = process.env.BUNNY_STREAM_LIBRARY_ID;
@@ -28,7 +27,7 @@ export async function POST(req: NextRequest) {
     };
 
     const response = await fetch(`https://video.bunnycdn.com/library/${libraryId}/videos`, options);
-    
+
     if (!response.ok) {
       const errText = await response.text();
       console.error('Bunny API Error:', errText);
@@ -36,12 +35,26 @@ export async function POST(req: NextRequest) {
     }
 
     const data = await response.json();
-    
-    // Retornamos os dados para upload direto do browser pro BunnyCDN
-    return NextResponse.json({ 
+
+    // NUNCA devolver a BUNNY_API_KEY ao navegador. Para o upload direto
+    // browser -> Bunny, devolvemos a assinatura TUS de curta duração
+    // (SHA256(libraryId + apiKey + expiration + videoId)), válida só para
+    // este vídeo. O front deve enviar via TUS para
+    // https://video.bunnycdn.com/tusupload com os headers
+    // AuthorizationSignature, AuthorizationExpire, VideoId e LibraryId.
+    const authorizationExpire = Math.floor(Date.now() / 1000) + 3600; // 1h
+    const authorizationSignature = createHash('sha256')
+      .update(`${libraryId}${apiKey}${authorizationExpire}${data.guid}`)
+      .digest('hex');
+
+    return NextResponse.json({
       guid: data.guid,
       libraryId,
-      apiKey
+      tus: {
+        endpoint: 'https://video.bunnycdn.com/tusupload',
+        authorizationSignature,
+        authorizationExpire,
+      },
     });
 
   } catch (error: any) {

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
+import { requireAuth } from '@/lib/api-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -7,6 +8,8 @@ const CHAVE_CONFIG = 'relatorio_ia';
 
 // GET – retorna config salva no banco
 export async function GET() {
+  const auth = await requireAuth(['studio_admin', 'studio_secretaria']);
+  if (auth.error) return auth.error;
   try {
     const supabase = await getSupabaseServiceClient();
     const { data, error } = await supabase
@@ -33,6 +36,8 @@ export async function GET() {
 
 // POST – salva config no banco
 export async function POST(req: Request) {
+  const auth = await requireAuth(['studio_admin', 'studio_secretaria']);
+  if (auth.error) return auth.error;
   try {
     const body = await req.json();
     const supabase = await getSupabaseServiceClient();

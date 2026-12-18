@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
+import { requireAuth } from '@/lib/api-auth';
 
 export async function POST(req: Request) {
+  const auth = await requireAuth(['studio_admin', 'studio_secretaria']);
+  if (auth.error) return auth.error;
   try {
     const body = await req.json();
     const { profissionalId, servicoIds } = body;

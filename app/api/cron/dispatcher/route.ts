@@ -14,7 +14,7 @@
  */
 import { NextResponse } from 'next/server';
 
-import { autorizadoCron, hojeBRT } from '@/lib/cron-auth';
+import { autorizadoCron, headersPropagacaoCron, hojeBRT } from '@/lib/cron-auth';
 import { getMarketingConfig, horaAtualBRT } from '@/lib/marketing-control';
 
 // Estende o timeout da função serverless para até 300 segundos (plano Pro do Vercel)
@@ -28,6 +28,7 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const force = url.searchParams.get('force') === 'true';
   const baseUrl = url.origin;
+  const headersInternos = headersPropagacaoCron(req);
 
   const hoje = hojeBRT();
   const horaAtual = horaAtualBRT();
@@ -44,7 +45,7 @@ export async function GET(req: Request) {
     // 1. ANIVERSÁRIOS
     if (config.aniversarios.ativo && (force || horaAtual >= config.aniversarios.horario)) {
       try {
-        const res = await fetch(`${baseUrl}/api/cron/aniversarios?execute=true${force ? '&force=true' : ''}`);
+        const res = await fetch(`${baseUrl}/api/cron/aniversarios?execute=true${force ? '&force=true' : ''}`, { headers: headersInternos });
         relatorio.sessões.aniversarios = await res.json();
       } catch (err: any) {
         relatorio.sessões.aniversarios = { error: err.message };
@@ -61,7 +62,7 @@ export async function GET(req: Request) {
     const agendaAtiva = config.agenda_confirmacao.ativo || config.agenda_lembrete.ativo;
     if (agendaAtiva) {
       try {
-        const res = await fetch(`${baseUrl}/api/cron/agenda?execute=true${force ? '&force=true' : ''}`);
+        const res = await fetch(`${baseUrl}/api/cron/agenda?execute=true${force ? '&force=true' : ''}`, { headers: headersInternos });
         relatorio.sessões.agenda = await res.json();
       } catch (err: any) {
         relatorio.sessões.agenda = { error: err.message };
@@ -75,7 +76,7 @@ export async function GET(req: Request) {
     // 3. FEEDBACK PÓS-ATENDIMENTO
     if (config.feedback.ativo && (force || horaAtual >= config.feedback.horario)) {
       try {
-        const res = await fetch(`${baseUrl}/api/cron/feedback?execute=true${force ? '&force=true' : ''}`);
+        const res = await fetch(`${baseUrl}/api/cron/feedback?execute=true${force ? '&force=true' : ''}`, { headers: headersInternos });
         relatorio.sessões.feedback = await res.json();
       } catch (err: any) {
         relatorio.sessões.feedback = { error: err.message };
@@ -91,7 +92,7 @@ export async function GET(req: Request) {
     // 4. REATIVAÇÃO
     if (config.reativacao.ativo && (force || horaAtual >= config.reativacao.horario)) {
       try {
-        const res = await fetch(`${baseUrl}/api/cron/reativacao?execute=true${force ? '&force=true' : ''}`);
+        const res = await fetch(`${baseUrl}/api/cron/reativacao?execute=true${force ? '&force=true' : ''}`, { headers: headersInternos });
         relatorio.sessões.reativacao = await res.json();
       } catch (err: any) {
         relatorio.sessões.reativacao = { error: err.message };
@@ -106,7 +107,7 @@ export async function GET(req: Request) {
 
     // 5. REGRAS PERSONALIZADAS (sempre processa — cada regra tem sua própria trava)
     try {
-      const res = await fetch(`${baseUrl}/api/cron/marketing-rules?execute=true${force ? '&force=true' : ''}`);
+      const res = await fetch(`${baseUrl}/api/cron/marketing-rules?execute=true${force ? '&force=true' : ''}`, { headers: headersInternos });
       relatorio.sessões.regras_personalizadas = await res.json();
     } catch (err: any) {
       relatorio.sessões.regras_personalizadas = { error: err.message };

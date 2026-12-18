@@ -55,10 +55,16 @@ export function toDbRole(role: string): string {
 
 /** Mapeia o enum 'user_role' do PostgreSQL (profiles.role) de volta para a role padrão da aplicação */
 export function fromDbRole(role: string, permissions?: any): Role {
-  if (permissions?.is_auxiliar || permissions?.cargo === 'auxiliar' || permissions?.tipo === 'auxiliar') {
+  const r = (role || '').toLowerCase();
+  // Auxiliar é PROFESSIONAL no banco + flag em permissions. A flag só vale
+  // para papel profissional/auxiliar: is_auxiliar residual em permissions de
+  // um ADMIN/secretaria não pode rebaixar (nem mascarar) o papel do profile.
+  if (
+    (r === 'professional' || r === 'profissional' || r === 'studio_auxiliar' || r === 'auxiliar') &&
+    (permissions?.is_auxiliar || permissions?.cargo === 'auxiliar' || permissions?.tipo === 'auxiliar')
+  ) {
     return ROLES.STUDIO_AUXILIAR;
   }
-  const r = (role || '').toLowerCase();
   if (r === 'studio_auxiliar' || r === 'auxiliar') return ROLES.STUDIO_AUXILIAR;
   if (r === 'professional' || r === 'profissional') return ROLES.STUDIO_PROFISSIONAL;
   if (r === 'student' || r === 'aluno') return ROLES.ALUNO;
@@ -94,27 +100,80 @@ export function getArea(pathname: string): string | null {
   return null;
 }
 
-export function getUserRole(
-  user: { user_metadata?: Record<string, unknown>; app_metadata?: Record<string, unknown> } | null | undefined
-): Role | null {
-  const meta = (user?.user_metadata || {}) as Record<string, any>;
-  if (meta.is_auxiliar === true || meta.cargo === 'auxiliar' || meta.tipo === 'auxiliar') {
-    return ROLES.STUDIO_AUXILIAR;
-  }
-  const metaRole = (meta.role || (user as any)?.app_metadata?.role);
-  if (typeof metaRole !== 'string') return null;
-  const lower = metaRole.toLowerCase();
+/** Normaliza um valor bruto de papel (metadata/profiles) para o Role da aplicação. */
+export function normalizeRole(raw: unknown): Role | null {
+  if (typeof raw !== 'string') return null;
+  const lower = raw.toLowerCase();
   if (lower === 'admin') return ROLES.ADMIN;
   if (lower === 'studio_admin') return ROLES.STUDIO_ADMIN;
-  if (lower === 'studio_secretaria') return ROLES.STUDIO_SECRETARIA;
+  if (lower === 'studio_secretaria' || lower === 'secretaria') return ROLES.STUDIO_SECRETARIA;
   if (lower === 'studio_auxiliar' || lower === 'auxiliar') return ROLES.STUDIO_AUXILIAR;
   if (lower === 'studio_profissional' || lower === 'professional' || lower === 'profissional') return ROLES.STUDIO_PROFISSIONAL;
   if (lower === 'academy_admin') return ROLES.ACADEMY_ADMIN;
   if (lower === 'loja_admin') return ROLES.LOJA_ADMIN;
   if (lower === 'student' || lower === 'aluno') return ROLES.ALUNO;
   if (lower === 'customer' || lower === 'cliente') return ROLES.CUSTOMER;
-  return (Object.values(ROLES) as string[]).includes(metaRole as any) ? (metaRole as Role) : null;
+  return (Object.values(ROLES) as string[]).includes(raw as any) ? (raw as Role) : null;
 }
+
+/** Papéis de baixo privilégio: os únicos que podem vir de user_metadata. */
+export const LOW_PRIVILEGE_ROLES: Role[] = [ROLES.ALUNO, ROLES.CUSTOMER];
+
+export function isPrivilegedRole(role: Role | null | undefined): boolean {
+  return !!role && !LOW_PRIVILEGE_ROLES.includes(role);
+}
+
+type AuthUserLike = {
+  user_metadata?: Record<string, unknown>;
+  app_metadata?: Record<string, unknown>;
+} | null | undefined;
+
+function roleFromMetadata(meta: Record<string, any> | undefined): Role | null {
+  if (!meta) return null;
+  if (meta.is_auxiliar === true || meta.cargo === 'auxiliar' || meta.tipo === 'auxiliar') {
+    return ROLES.STUDIO_AUXILIAR;
+  }
+  return normalizeRole(meta.role);
+}
+
+/**
+ * Papel CONFIÁVEL para decisão de acesso: somente app_metadata, que só o
+ * servidor (service role) altera. user_metadata é editável pelo próprio
+ * usuário via supabase.auth.updateUser e NUNCA concede papel privilegiado.
+ * Retorna null para contas antigas ainda sem app_metadata.role — quem decide
+ * acesso no servidor (proxy/requireAuth) resolve essas via tabela profiles.
+ */
+export function getTrustedRole(user: AuthUserLike): Role | null {
+  return roleFromMetadata(user?.app_metadata as Record<string, any> | undefined);
+}
+
+/**
+ * Papel de baixo privilégio vindo de user_metadata (aluno/cliente de cadastro
+ * público, sem profile/app_metadata). Aceitar STUDENT/CUSTOMER daqui não
+ * escala privilégio: qualquer pessoa pode se cadastrar como aluno/cliente.
+ */
+export function getLowPrivilegeRole(user: AuthUserLike): Role | null {
+  const role = normalizeRole((user?.user_metadata as Record<string, any> | undefined)?.role);
+  return role && LOW_PRIVILEGE_ROLES.includes(role) ? role : null;
+}
+
+/**
+ * Papel para EXIBIÇÃO/redirect na UI (rótulo, menu, home pós-login).
+ * Lê app_metadata primeiro e cai para user_metadata, então a equipe atual
+ * (papel só em user_metadata+profiles) continua vendo a UI certa antes do
+ * self-healing gravar app_metadata.role.
+ * ⚠️ NUNCA usar para decidir acesso: user_metadata é forjável pelo usuário.
+ * Acesso = getTrustedRole + profiles no servidor (proxy/requireAuth).
+ */
+export function getUserRole(user: AuthUserLike): Role | null {
+  return (
+    getTrustedRole(user) ??
+    roleFromMetadata(user?.user_metadata as Record<string, any> | undefined)
+  );
+}
+
+/** Alias explícito de getUserRole: papel de exibição, não de acesso. */
+export const getDisplayRole = getUserRole;
 
 /** Senha padrão ainda ativa: a conta precisa definir a própria senha antes de usar o sistema. */
 export function mustChangePassword(
@@ -123,24 +182,29 @@ export function mustChangePassword(
   return user?.app_metadata?.must_change_password === true;
 }
 
-/** Se o usuário é o dono do salão (vê todos os módulos no hub) */
-export function isOwner(
-  user: { user_metadata?: Record<string, unknown> } | null | undefined
-): boolean {
-  const meta = user?.user_metadata;
-  if (!meta) return false;
-  if (meta.isOwner === true || meta.is_owner === true) return true;
-  const role = getUserRole(user);
-  if (role === ROLES.ADMIN || role === ROLES.STUDIO_ADMIN) return true;
-  return false;
+/**
+ * Se o usuário é o dono do salão (acesso a todas as áreas/módulos).
+ * CONFIÁVEL: só app_metadata (isOwner/is_owner gravados pelo servidor) ou
+ * papel confiável ADMIN/studio_admin. user_metadata.isOwner é forjável e
+ * foi removido daqui. Conta antiga do dono ainda sem app_metadata: o
+ * servidor resolve via profiles (role ADMIN/studio_admin) e faz o
+ * self-healing; no client, quem já busca o profile deve combinar com
+ * profile.role (agenda/comissões/meu-painel/use-module-permission).
+ */
+export function isOwner(user: AuthUserLike): boolean {
+  const appMeta = user?.app_metadata as Record<string, any> | undefined;
+  if (appMeta?.isOwner === true || appMeta?.is_owner === true) return true;
+  const role = getTrustedRole(user);
+  return role === ROLES.ADMIN || role === ROLES.STUDIO_ADMIN;
 }
 
 /** Módulos que cada papel pode ver no Command Center (/hub) */
 export type HubModule = 'studio' | 'academy' | 'loja';
 
-export function getHubModules(
-  user: { user_metadata?: Record<string, unknown> } | null | undefined
-): HubModule[] {
+export function getHubModules(user: AuthUserLike): HubModule[] {
+  // Visibilidade de UI apenas (papel de exibição): quem barra a rota é o
+  // proxy com papel confiável/profiles. Papel ausente/desconhecido não
+  // mostra módulo nenhum (fail-closed), em vez da visão completa anterior.
   const role = getUserRole(user);
   if (role === ROLES.STUDIO_SECRETARIA || role === ROLES.STUDIO_PROFISSIONAL) return ['studio'];
   if (role === ROLES.LOJA_ADMIN) return ['loja'];
@@ -148,9 +212,7 @@ export function getHubModules(
   if (role === ROLES.ADMIN || role === ROLES.STUDIO_ADMIN) {
     return ['studio', 'academy', 'loja'];
   }
-  // Papel ausente/desconhecido: o proxy só deixa chegar ao /hub quem é
-  // owner (isOwner) ou tem papel conhecido, então mantém a visão completa.
-  return ['studio', 'academy', 'loja'];
+  return [];
 }
 
 export const HUB_MODULE_INFO: Record<HubModule, { label: string; href: string }> = {

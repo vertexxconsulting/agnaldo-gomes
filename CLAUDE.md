@@ -23,7 +23,6 @@ Plataforma unificada para o **Studio de Beleza & Academy Agnaldo Gomes**, contem
   - `lib/supabase/client.ts`: Cliente universal híbrido (SSR/Node.js e navegador).
   - `lib/supabase-admin.ts`: Cliente com Service Role Key para rotas de servidor e bypass seguro de RLS.
   - `lib/supabase/server.ts`: Cliente com sessão baseada em cookies para Server Components e Route Handlers.
-- **CRM Externo**: Bolten.io (Webhooks e REST API v1).
 - **Gateways de Pagamento**: Mercado Pago SDK (PIX dinâmico com QR Code e Copia-e-Cola), Stripe e Asaas.
 - **Hospedagem & CI/CD**: Vercel.
 - **Repositório Oficial**: `vertexxconsulting/agnaldo-gomes` (branch `main`).
@@ -33,33 +32,23 @@ Plataforma unificada para o **Studio de Beleza & Academy Agnaldo Gomes**, contem
 ## 2. Arquitetura do CRM & Banco de Dados (Sistema Mãe)
 
 ### 🏛️ Princípio Fundamental: CRM Interno como Single Source of Truth
-O banco de dados PostgreSQL no Supabase (`salon_customers`) é o **SISTEMA MÃE**. Todo dado de cliente, agendamento ou serviço pertence primariamente a ele. O CRM externo (Bolten.io) opera como sistema downstream (espelho desacoplado).
+O banco de dados PostgreSQL no Supabase (`salon_customers`) é o **SISTEMA MÃE**. Todo dado de cliente, agendamento ou serviço pertence primariamente a ele. Não há CRM externo: a integração com o Bolten.io foi removida (Fase 1 de segurança, dez/2026).
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                 SISTEMA MÃE (Single Source of Truth)        │
 │                Supabase: tabela salon_customers             │
-└───────────────┬─────────────────────────────▲───────────────┘
-                │                             │
-       (Salva Primeiro)               (Confirma/Atualiza)
-                │                             │
-    ┌───────────▼───────────┐     ┌───────────┴───────────┐
-    │  Painel / Agendamento │     │  Webhook Bolten / CRM │
-    │   Site / Recepção     │     │      (Vindo de Fora)  │
-    └───────────┬───────────┘     └───────────────────────┘
-                │ (Notificação Assíncrona em Background)
-                ▼
-    ┌───────────────────────┐
-    │  CRM Externo (Bolten) │
-    │  (Espelho / Notifica) │
+└───────────────┬─────────────────────────────────────────────┘
+                │
+    ┌───────────▼───────────┐
+    │  Painel / Agendamento │
+    │   Site / Recepção     │
     └───────────────────────┘
 ```
 
 ### 🔑 Módulo Central: `lib/crm-sync.ts`
 - **Prevenção de Duplicação**: Função `upsertClienteMae()` normaliza o telefone (apenas números) e e-mail antes de qualquer gravação.
 - **Idempotência**: Se o cliente já existe por telefone ou e-mail, seus dados são atualizados mantendo o mesmo `id` (UUID v4).
-- **Desacoplamento**: O salvamento no sistema mãe nunca é travado caso o CRM externo esteja offline ou sem chave configurada.
-- **Leads Externos (`app/api/webhooks/bolten/route.ts`)**: Valida a base interna, confirmando cadastros existentes e inserindo apenas leads inéditos.
 
 ### 🛡️ Políticas de RLS & Acesso Server-Side
 - Para evitar bloqueios do **Row Level Security (RLS)** no navegador (erro 42501), todas as operações de leitura e escrita administrativa utilizam Route Handlers server-side com `getSupabaseServiceClient()` ou `supabaseAdmin`:

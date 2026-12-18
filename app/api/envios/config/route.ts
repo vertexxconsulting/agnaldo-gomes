@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
+import { requireLojaAuth } from '@/lib/api-auth';
 
 type ConfigBody = Partial<{
   melhor_envio_token: string;
@@ -21,6 +22,8 @@ type ConfigBody = Partial<{
 
 /** GET — devolve a config com o token MASCARADO (nunca exposto ao navegador). */
 export async function GET() {
+  const auth = await requireLojaAuth();
+  if (auth.error) return auth.error;
   const supabase = await getSupabaseServiceClient();
   const { data } = await supabase
     .from('shipping_config')
@@ -41,6 +44,8 @@ export async function GET() {
 
 /** POST — salva a config; campo de token vazio/ausente preserva o atual. */
 export async function POST(req: Request) {
+  const auth = await requireLojaAuth();
+  if (auth.error) return auth.error;
   try {
     const body: ConfigBody = await req.json();
     const supabase = await getSupabaseServiceClient();

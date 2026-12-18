@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
-import { enviarRelatorioExecutivoBolten } from '@/lib/bolten';
+import { autorizacaoCron, type OrigemAutorizacaoCron } from '@/lib/cron-auth';
+import { enviarTexto } from '@/lib/evolution';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,7 +46,7 @@ async function carregarConfigRelatorio(supabase: any) {
   };
 }
 
-async function processarEnvioRelatorio(supabase: any, opts: { telefoneManual?: string; forcado?: boolean }) {
+async function processarEnvioRelatorio(supabase: any, opts: { forcado?: boolean }) {
   const agora = new Date();
   const config = await carregarConfigRelatorio(supabase);
 
@@ -154,7 +155,7 @@ async function processarEnvioRelatorio(supabase: any, opts: { telefoneManual?: s
     .map(([nome, fat]) => ({ nome, faturamento: fat }))
     .sort((a, b) => b.faturamento - a.faturamento);
 
-  const telDestino = opts.telefoneManual || config.whatsappAgnaldo || '5542998271222';
+  const telDestino = config.whatsappAgnaldo || '5542998271222';
 
   const etiquetaFrequencia =
     config.frequencia === 'semanal' ? 'SEMANAL' :
@@ -176,59 +177,71 @@ ${servicosDestaque.slice(0, 3).map(s => `• ${s.nome} (${s.quantidade}x)`).join
 👑 *Profissionais:*
 ${profissionaisDestaque.map(p => `• ${p.nome}: R$ ${p.faturamento.toFixed(2)}`).join('\n') || '• Sem faturamento no período'}
 
-💡 *Disparo automático via Bolten.io CRM — Frequência: ${etiquetaFrequencia}.*`;
+💡 *Disparo automático via WhatsApp — Frequência: ${etiquetaFrequencia}.*`;
 
-  // ── Disparar via Bolten ──
-  const resBolten = await enviarRelatorioExecutivoBolten({
-    telefoneDestino: telDestino,
-    nomeDestino: 'Agnaldo Gomes',
-    periodo: periodoLabel,
-    faturamentoBruto: faturamento,
-    totalAtendimentos: concluidos.length,
-    ticketMedio,
-    totalCancelamentos: cancelados.length,
-    servicosDestaque,
-    profissionaisDestaque,
-    resumoTexto,
-  });
+  // ── Disparar via WhatsApp (Evolution API) para o destino configurado ──
+  const resEnvio = await enviarTexto(telDestino, resumoTexto);
 
   return {
-    sucesso: true,
+    sucesso: resEnvio.ok,
     pulado: false,
     frequencia: config.frequencia,
     periodo: periodoLabel,
     destino: telDestino,
     faturamento,
     atendimentos: concluidos.length,
-    boltenResultado: resBolten,
+    envio: resEnvio,
     resumoTexto,
   };
 }
 
+/**
+ * Para o chamador cron (Bearer CRON_SECRET) a resposta é mínima: nunca
+ * devolve faturamento, resumoTexto nem o telefone de destino no corpo.
+ * Os dados completos só vão para sessão admin logada.
+ */
+function respostaPorOrigem(resultado: any, origem: OrigemAutorizacaoCron) {
+  if (origem === 'admin') {
+    return NextResponse.json(resultado);
+  }
+  return NextResponse.json({
+    sucesso: Boolean(resultado?.sucesso),
+    pulado: Boolean(resultado?.pulado),
+    ...(resultado?.motivo ? { motivo: resultado.motivo } : {}),
+  });
+}
+
 // GET – Vercel Cron (roda todo dia às 20h BRT = 23h UTC)
-export async function GET() {
+export async function GET(req: Request) {
+  const origem = await autorizacaoCron(req);
+  if (!origem) {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  }
   try {
     const supabase = await getSupabaseServiceClient();
     const resultado = await processarEnvioRelatorio(supabase, { forcado: false });
-    return NextResponse.json(resultado);
+    return respostaPorOrigem(resultado, origem);
   } catch (err: any) {
     console.error('[cron/relatorio-ia] Falha no Cron:', err);
-    return NextResponse.json({ sucesso: false, error: err?.message || 'Erro no Cron' }, { status: 500 });
+    return NextResponse.json({ sucesso: false, error: 'Erro no Cron' }, { status: 500 });
   }
 }
 
-// POST – Disparo manual imediato pelo painel
+// POST – Disparo manual imediato pelo painel (sessão admin) ou cron.
+// O corpo da requisição é ignorado: o destino vem só da configuração.
 export async function POST(req: Request) {
+  const origem = await autorizacaoCron(req);
+  if (!origem) {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  }
   try {
-    const body = await req.json().catch(() => ({}));
     const supabase = await getSupabaseServiceClient();
     const resultado = await processarEnvioRelatorio(supabase, {
-      telefoneManual: body.telefone,
       forcado: true, // ignora verificação de dia/frequência no disparo manual
     });
-    return NextResponse.json(resultado);
+    return respostaPorOrigem(resultado, origem);
   } catch (err: any) {
     console.error('[cron/relatorio-ia] Falha no disparo manual:', err);
-    return NextResponse.json({ sucesso: false, error: err?.message || 'Erro no disparo' }, { status: 500 });
+    return NextResponse.json({ sucesso: false, error: 'Erro no disparo' }, { status: 500 });
   }
 }

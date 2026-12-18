@@ -1,24 +1,14 @@
 import { NextResponse } from 'next/server';
+import { requireAdminAuth } from '@/lib/api-auth';
 
 const API_URL = process.env.EVOLUTION_API_URL;
 const API_KEY = process.env.EVOLUTION_API_KEY;
 
-const PROTECTION_KEY = process.env.WHATSAPP_WEBHOOK_KEY;
-
-function checkAuth(request: Request) {
-  if (PROTECTION_KEY) {
-    const provided = request.headers.get('x-api-key');
-    if (provided !== PROTECTION_KEY) {
-      return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
-    }
-  }
-  return null;
-}
-
 export async function GET(request: Request) {
   try {
-    const authError = checkAuth(request);
-    if (authError) return authError;
+    // Somente sessão admin: o QR Code conecta o WhatsApp do salão.
+    const auth = await requireAdminAuth();
+    if (auth.error) return auth.error;
 
     if (!API_URL || !API_KEY) {
       return NextResponse.json({ configured: false, state: 'disconnected', error: 'Evolution API não configurada no .env' }, { status: 200 });

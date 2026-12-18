@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchAndExtractMercadoLivreProduct } from '@/lib/ml-extractor';
+import { requireLojaAuth } from '@/lib/api-auth';
 
 export async function POST(request: NextRequest) {
+  const auth = await requireLojaAuth();
+  if (auth.error) return auth.error;
   try {
     const body = await request.json();
     const { url } = body ?? {};

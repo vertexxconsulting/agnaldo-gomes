@@ -2,8 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import { supabaseAdmin } from '@/lib/supabase-admin';
 import { getStripeConfig } from '@/lib/pagamentos-academy';
+import { requireAcademyAuth } from '@/lib/api-auth';
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAcademyAuth();
+  if (auth.error) return auth.error;
   try {
     const { id } = await params;
     const body = await req.json();

@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchAndExtractMercadoLivreProduct } from '@/lib/ml-extractor';
+import { requireLojaAuth } from '@/lib/api-auth';
 
 export async function GET(request: NextRequest) {
+  const auth = await requireLojaAuth();
+  if (auth.error) return auth.error;
   const { searchParams } = new URL(request.url);
   const targetUrl = searchParams.get('url');
 

@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getVimeoSettings, saveVimeoSettings } from '@/lib/vimeo-settings';
+import { requireAcademyAuth } from '@/lib/api-auth';
 
 export async function GET() {
+  const auth = await requireAcademyAuth();
+  if (auth.error) return auth.error;
   try {
     const settings = await getVimeoSettings();
     if (!settings) {
@@ -30,6 +33,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAcademyAuth();
+  if (auth.error) return auth.error;
   try {
     const settings = await req.json();
     const result = await saveVimeoSettings(settings);

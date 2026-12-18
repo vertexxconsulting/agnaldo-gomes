@@ -40,7 +40,7 @@ import {
 import { fetchPacotesClientes, salvarPacoteCliente, abaterSessaoPacote, estornarSessaoPacote } from '@/lib/pacotes';
 import type { Cliente, Agendamento, Servico, ProdutoEstoque, ItemComanda, Profissional, InsumoAtendimento, PeriodoRecebimentoComissao, Comissao, FormaPagamento, PacoteCliente, RegraComissao, ComandaMultiProfissional } from '@/lib/gestao-types';
 import { supabase } from '@/lib/supabase';
-import { getUserRole, isOwner, ROLES } from '@/lib/auth';
+import { getUserRole, getTrustedRole, getLowPrivilegeRole, fromDbRole, normalizeRole, isOwner, ROLES } from '@/lib/auth';
 
 function fmt(v: number): string {
   return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
@@ -311,13 +311,14 @@ export default function MeuPainelPage() {
         .eq('id', user.id)
         .maybeSingle() : { data: null };
 
-      const effectiveRole = profProfile?.role || role;
+      // Papel de acesso: profiles/app_metadata confiável, nunca user_metadata privilegiado.
+      const effectiveRole = (profProfile?.role
+        ? normalizeRole(fromDbRole(profProfile.role, profProfile.permissions))
+        : null) ?? (user ? getTrustedRole(user) ?? getLowPrivilegeRole(user) : null) ?? '';
       const isFullAdmin = owner ||
         effectiveRole === ROLES.ADMIN ||
         effectiveRole === ROLES.STUDIO_ADMIN ||
-        effectiveRole === ROLES.STUDIO_SECRETARIA ||
-        userMeta?.role === 'admin' ||
-        userMeta?.isOwner === true;
+        effectiveRole === ROLES.STUDIO_SECRETARIA;
 
       const normalizeText = (text?: string | null) => {
         if (!text) return '';
@@ -350,7 +351,6 @@ export default function MeuPainelPage() {
 
       const isAuxiliarUser = !owner && !isFullAdmin && (
         effectiveRole === ROLES.STUDIO_AUXILIAR ||
-        effectiveRole === 'studio_auxiliar' ||
         effectiveRole === 'AUXILIAR' ||
         userMeta?.role === 'studio_auxiliar' ||
         userMeta?.role === 'auxiliar' ||

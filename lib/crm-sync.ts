@@ -1,5 +1,4 @@
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
-import { sincronizarAgendamentoComBolten, sincronizarClienteComBolten } from '@/lib/bolten';
 
 /**
  * Normaliza número de telefone para apenas dígitos.
@@ -171,30 +170,6 @@ export async function upsertClienteMae(input: ClienteInput) {
     clienteFinal = data;
   }
 
-  // 4. Disparo ASSÍNCRONO e INDEPENDENTE para o CRM Externo (Bolten)
-  // O sistema mãe já salvou com sucesso. O CRM externo apenas recebe o espelho.
-  sincronizarComCrmExterno({
-    id: clienteFinal.id,
-    nome: clienteFinal.name,
-    telefone: clienteFinal.phone,
-    email: clienteFinal.email,
-  }).catch((err) => {
-    console.warn('[CRM Externo] Aviso ao sincronizar com CRM externo:', err?.message || err);
-  });
-
   return clienteFinal;
 }
 
-/**
- * Envia dados do cliente para o CRM Externo de forma desacoplada
- */
-async function sincronizarComCrmExterno(cliente: { id: string; nome: string; telefone: string; email?: string | null }) {
-  try {
-    if (typeof sincronizarClienteComBolten === 'function') {
-      await sincronizarClienteComBolten(cliente);
-    }
-  } catch (e) {
-    // Nunca trava o sistema mãe
-    console.warn('[CRM-Sync] CRM Externo offline ou não configurado.');
-  }
-}
