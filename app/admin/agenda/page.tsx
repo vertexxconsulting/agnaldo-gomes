@@ -21,7 +21,7 @@ import { CalendarDays, Clock, User2, Users, Check, X, CheckCircle2, AlertCircle,
 import { toast } from 'sonner';
 import { obterHorariosSalao, DEFAULT_HORARIOS_SALAO } from '@/lib/ia-config';
 import { supabase } from '@/lib/supabase';
-import { ROLES, getUserRole, isOwner } from '@/lib/auth';
+import { ROLES, getUserRole, getTrustedRole, getLowPrivilegeRole, fromDbRole, normalizeRole, isOwner } from '@/lib/auth';
 import { GRADE_AGENDA_MINUTOS } from '@/lib/agenda-grade';
 
 /**
@@ -710,12 +710,13 @@ function AgendaContent() {
             .eq('id', user.id)
             .maybeSingle();
 
-          const effectiveRole = profProfile?.role || role;
+          // Papel de acesso: profiles/app_metadata confiável, nunca user_metadata privilegiado.
+          const effectiveRole = (profProfile?.role
+            ? normalizeRole(fromDbRole(profProfile.role, profProfile.permissions))
+            : null) ?? (user ? getTrustedRole(user) ?? getLowPrivilegeRole(user) : null) ?? '';
           const isGestoraOrAdminUser = owner ||
             effectiveRole === ROLES.ADMIN ||
-            effectiveRole === ROLES.STUDIO_ADMIN ||
-            userMeta?.role === 'admin' ||
-            userMeta?.isOwner === true;
+            effectiveRole === ROLES.STUDIO_ADMIN;
           setIsGestoraOuAdmin(Boolean(isGestoraOrAdminUser));
 
           const isSecretariaUser = !isGestoraOrAdminUser && (
@@ -730,7 +731,6 @@ function AgendaContent() {
 
           const isAuxiliarUser = !isGestoraOrAdminUser && !isSecretariaUser && (
             effectiveRole === ROLES.STUDIO_AUXILIAR ||
-            effectiveRole === 'studio_auxiliar' ||
             effectiveRole === 'AUXILIAR' ||
             userMeta?.role === 'studio_auxiliar' ||
             userMeta?.role === 'auxiliar' ||
@@ -745,7 +745,6 @@ function AgendaContent() {
           const isProfissionalUser = !isFullAdmin && !isAuxiliarUser && (
             effectiveRole === ROLES.STUDIO_PROFISSIONAL ||
             effectiveRole === 'PROFESSIONAL' ||
-            effectiveRole === 'studio_profissional' ||
             userMeta?.role === 'studio_profissional' ||
             userMeta?.role === 'PROFESSIONAL' ||
             userMeta?.role === 'profissional' ||
@@ -1097,17 +1096,6 @@ function AgendaContent() {
       if (success) {
         // Atualizar estado local
         setAgendamentos(prev => prev.map(a => a.id === id ? { ...a, status } : a));
-
-        // Sincronizar com Bolten CRM (background, não bloqueia UI)
-        try {
-          await fetch('/api/bolten/sync-status', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ agendamentoId: id, status }),
-          });
-        } catch (syncErr) {
-          console.warn('[bolten-sync] Falha ao sincronizar status:', syncErr);
-        }
       } else {
         setAgendamentos(prev => prev.map(a => a.id === id ? { ...a, status } : a));
       }

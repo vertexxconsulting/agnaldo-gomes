@@ -256,17 +256,6 @@ export function CheckoutModal({
         }
       }
 
-      // Sincronizar com Bolten CRM em background
-      try {
-        await fetch('/api/bolten/sync-status', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ agendamentoId: appt.id, status: 'concluido' }),
-        });
-      } catch (e) {
-        console.warn('[bolten-sync] falha background:', e);
-      }
-
       // 2. Registrar serviços extras se houver
       if (checkoutExtras.length > 0) {
         for (const ext of checkoutExtras) {

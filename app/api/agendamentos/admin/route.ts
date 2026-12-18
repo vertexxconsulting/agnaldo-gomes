@@ -687,7 +687,6 @@ export async function DELETE(req: Request) {
     const agora = new Date().toISOString();
     let cancelados = 0;
     let excluidos = 0;
-    const idsParaBolten: string[] = [];
 
     // Buscar agendamentos futuros do mesmo cliente se o modo afetar futuros
     let futureAppts: Array<{ id: string; date: string }> = [];
@@ -719,7 +718,6 @@ export async function DELETE(req: Request) {
           .eq('id', id);
         if (errUp) throw errUp;
         cancelados++;
-        idsParaBolten.push(id);
       }
     } else if (modo === 'cancelar_futuros') {
       // 1. Atualizar agendamento atual
@@ -729,7 +727,6 @@ export async function DELETE(req: Request) {
       } else {
         await supabase.from('salon_appointments').update({ status: 'CANCELLED', cancelado_em: agora }).eq('id', id);
         cancelados++;
-        idsParaBolten.push(id);
       }
 
       // 2. Cancelar agendamentos futuros
@@ -740,7 +737,6 @@ export async function DELETE(req: Request) {
           .in('id', futureIds);
         if (errFut) throw errFut;
         cancelados += futureIds.length;
-        idsParaBolten.push(...futureIds);
       }
     } else if (modo === 'excluir_futuros') {
       // 1. Atualizar agendamento atual (marcar como cancelado ou excluir)
@@ -750,7 +746,6 @@ export async function DELETE(req: Request) {
       } else {
         await supabase.from('salon_appointments').update({ status: 'CANCELLED', cancelado_em: agora }).eq('id', id);
         cancelados++;
-        idsParaBolten.push(id);
       }
 
       // 2. Excluir da grade todos os agendamentos futuros
@@ -770,19 +765,6 @@ export async function DELETE(req: Request) {
         .in('id', allIds);
       if (errDelAll) throw errDelAll;
       excluidos += allIds.length;
-    }
-
-    // Sincronizar status cancelado com Bolten em background
-    if (idsParaBolten.length > 0) {
-      Promise.all(idsParaBolten.map(async (bId) => {
-        try {
-          await fetch(`${url.origin}/api/bolten/sync-status`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ agendamentoId: bId, status: 'cancelado' }),
-          });
-        } catch {}
-      })).catch(() => {});
     }
 
     return NextResponse.json({

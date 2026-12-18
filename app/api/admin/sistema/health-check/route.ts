@@ -2,13 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/loja-settings'; // reusing the admin client
 import { getVimeoSettings } from '@/lib/vimeo-settings';
 import { verificarStatusWhatsApp } from '@/lib/evolution';
+import { requireAuth } from '@/lib/api-auth';
 
 export async function GET() {
+  const auth = await requireAuth(['studio_admin']);
+  if (auth.error) return auth.error;
   const results: Record<string, { status: 'ok' | 'error' | 'warning' | 'idle', msg: string }> = {
     evolution: { status: 'idle', msg: 'Verificando...' },
     asaas: { status: 'idle', msg: 'Verificando...' },
     vimeo: { status: 'idle', msg: 'Verificando...' },
-    bolten: { status: 'idle', msg: 'Verificando...' },
     stripe: { status: 'idle', msg: 'Verificando...' },
     bunny: { status: 'idle', msg: 'Verificando...' },
     melhorenvio: { status: 'idle', msg: 'Verificando...' },
@@ -51,12 +53,6 @@ export async function GET() {
     results.vimeo = (vimeo && vimeo.enabled) 
       ? { status: 'ok', msg: 'Ativo' } 
       : { status: 'error', msg: 'Inativo' };
-
-    // 4. Check Bolten (Checking if it's configured in the API route logic)
-    // Since Bolten uses separate envs, we check if the key is present in the environment
-    results.bolten = process.env.BOLTEN_API_KEY 
-      ? { status: 'ok', msg: 'Chave detectada' } 
-      : { status: 'error', msg: 'Chave ausente' };
 
     // 5. Check Stripe
     const stripeKey = process.env.STRIPE_SECRET_KEY;

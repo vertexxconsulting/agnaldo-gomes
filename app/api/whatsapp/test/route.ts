@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { enviarTexto } from '@/lib/evolution';
+import { requireAuth } from '@/lib/api-auth';
 
 export async function POST(request: Request) {
+  const auth = await requireAuth(['studio_admin']);
+  if (auth.error) return auth.error;
   try {
     const { numero, texto } = await request.json();
 

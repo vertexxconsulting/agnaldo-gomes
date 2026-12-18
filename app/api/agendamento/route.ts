@@ -4,7 +4,6 @@ import { getWhatsAppBookingUrl } from '@/lib/whatsapp';
 import { criarPixMercadoPago } from '@/lib/pagamentos-studio';
 import { gerarPixCopiaCola } from '@/lib/noivas';
 import { MOCK_SERVICOS, MOCK_PROFISSIONAIS } from '@/lib/mock-data';
-import { sincronizarAgendamentoComBolten } from '@/lib/bolten';
 
 function validateOrigin(req: Request): boolean {
   const origin = req.headers.get('origin') || req.headers.get('referer') || '';
@@ -276,20 +275,6 @@ export async function POST(req: Request) {
         console.warn('Erro ao inserir salon_appointments:', err);
       }
     }
-
-    // 4. Sincronizar dados com o CRM Bolten.io (em background, sem travar o cliente)
-    sincronizarAgendamentoComBolten({
-      id: agendamentoId,
-      nome: nomeSanitizado,
-      telefone: telefoneLimpo,
-      email: emailSanitizado,
-      servico: servicoNome,
-      profissional: profissionalNome,
-      data,
-      hora,
-      valor: valorTotal,
-      isNoiva
-    }).catch(err => console.warn('[bolten-sync] Falha assíncrona:', err));
 
     // 5. Gerar PIX se for Noiva
     let pixCopiaCola = '';

@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
-import { getArea, getUserRole, getRoleHome, isOwner, mustChangePassword, AREA_ROLES, LOGIN_BY_AREA, ROLES, Role } from '@/lib/auth';
+import { createClient } from '@supabase/supabase-js';
+import { getArea, getUserRole, getTrustedRole, getLowPrivilegeRole, fromDbRole, normalizeRole, getRoleHome, isOwner, mustChangePassword, AREA_ROLES, LOGIN_BY_AREA, ROLES, Role } from '@/lib/auth';
 import { maintenanceMode } from '@/lib/maintenance';
 
 /**
@@ -46,6 +47,79 @@ const PUBLIC_ROUTES = [
   '/perfil',
   '/api/',
 ];
+
+/**
+ * Client service role (só servidor) para ler profiles ignorando RLS.
+ * Preguiçoso e cacheado: sem env retorna null e a resolução de papel fica
+ * fail-closed para privilegiado. Não importar lib/supabase-admin aqui: ele
+ * cria o client na carga do módulo e quebraria o modo sem credenciais.
+ */
+let serviceClient: ReturnType<typeof createClient> | null | undefined;
+function getServiceClient() {
+  if (serviceClient !== undefined) return serviceClient;
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '';
+  serviceClient = url && key
+    ? createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false } })
+    : null;
+  return serviceClient;
+}
+
+/**
+ * Papel confiável para o gate de rotas. O proxy roda em toda navegação,
+ * então: app_metadata.role presente = caminho rápido, sem query. Ausente
+ * (equipe atual, papel só em user_metadata+profiles) = lê profiles via
+ * service role e faz self-healing ÚNICO de app_metadata (preservando
+ * must_change_password); daí em diante o caminho rápido assume. Divergência
+ * profiles × app_metadata é corrigida no requireAuth (API) e na escrita de
+ * lib/admin-users, não aqui, para não pagar query+escrita em toda navegação.
+ * Sem profile/app_metadata, só papel de baixo privilégio (STUDENT/CUSTOMER)
+ * de user_metadata é aceito — privilegiado de user_metadata é forjável.
+ */
+async function resolveProxyRole(user: {
+  id: string;
+  user_metadata?: Record<string, unknown>;
+  app_metadata?: Record<string, unknown>;
+}): Promise<Role | null> {
+  const trustedRole = getTrustedRole(user);
+  if (trustedRole) return trustedRole;
+
+  const admin = getServiceClient();
+  if (admin) {
+    try {
+      const { data: profile, error } = await admin
+        .from('profiles')
+        .select('role, permissions')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (error) throw error;
+      const profileRole = (profile as any)?.role
+        ? normalizeRole(fromDbRole((profile as any).role, (profile as any).permissions))
+        : null;
+      if (profileRole) {
+        const { error: healError } = await admin.auth.admin.updateUserById(user.id, {
+          app_metadata: {
+            ...(user.app_metadata || {}),
+            role: profileRole,
+            isOwner: profileRole === ROLES.ADMIN,
+            is_auxiliar: profileRole === ROLES.STUDIO_AUXILIAR,
+          },
+        });
+        if (healError) {
+          console.warn('[proxy] Self-healing de app_metadata falhou:', healError.message);
+        }
+        return profileRole;
+      }
+    } catch (err) {
+      console.warn(
+        '[proxy] Leitura de profiles indisponível; fail-closed p/ privilegiado:',
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  return getLowPrivilegeRole(user);
+}
 
 function isPublicRoute(pathname: string): boolean {
   return PUBLIC_ROUTES.some((route) => {
@@ -249,13 +323,15 @@ export async function proxy(request: NextRequest) {
   }
 
   const requiredRole = AREA_ROLES[area];
-  const role = getUserRole(user);
+  // Papel de ACESSO (confiável/profiles). getUserRole (exibição, lê
+  // user_metadata forjável) só é usado para escolher destino de redirect.
+  const role = await resolveProxyRole(user);
 
   // Senha padrão ainda ativa: nenhuma área abre antes de a pessoa definir
   // a própria senha (vale também para sessão já aberta / link direto).
   if (mustChangePassword(user)) {
     const trocarUrl = new URL('/trocar-senha', request.url);
-    trocarUrl.searchParams.set('next', getRoleHome(role) || finalPathname);
+    trocarUrl.searchParams.set('next', getRoleHome(role) || getRoleHome(getUserRole(user)) || finalPathname);
     return NextResponse.redirect(trocarUrl);
   }
 
@@ -272,7 +348,9 @@ export async function proxy(request: NextRequest) {
         : area === '/admin/meu-painel'
           ? [ROLES.STUDIO_PROFISSIONAL, ROLES.STUDIO_AUXILIAR]
           : null;
-  const userIsOwner = isOwner(user);
+  // Owner confiável: app_metadata.isOwner ou papel resolvido ADMIN/
+  // studio_admin (profiles cobre o dono antigo ainda sem app_metadata).
+  const userIsOwner = isOwner(user) || role === ROLES.ADMIN || role === ROLES.STUDIO_ADMIN;
 
   // Se o usuário é owner, ou se o role está na lista de permissões da área, deixa passar
   let hasAccess =

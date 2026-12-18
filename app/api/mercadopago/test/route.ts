@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
+import { requireLojaAuth } from '@/lib/api-auth';
 
 export async function POST(req: Request) {
+  const auth = await requireLojaAuth();
+  if (auth.error) return auth.error;
   try {
     const { accessToken } = await req.json();
     const token = (accessToken || '').trim();

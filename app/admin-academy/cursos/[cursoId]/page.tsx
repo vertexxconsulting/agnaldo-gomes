@@ -1298,15 +1298,42 @@ function AulaCard({
         throw new Error(errorData.error || 'Falha ao iniciar upload no Bunny');
       }
 
-      const { guid, libraryId, apiKey } = await res.json();
+      const { guid, libraryId, tus } = await res.json();
 
-      // 2. Fazer o upload do binário direto do navegador para o BunnyCDN via XMLHttpRequest
-      // Isso contorna o limite de 4.5MB da Vercel (Erro 413) e fornece barra de progresso em tempo real
+      // 2. Upload direto do navegador para o Bunny via TUS, com assinatura
+      // de curta duração (a BUNNY_API_KEY nunca vem para o navegador).
+      // Contorna o limite de 4.5MB da Vercel e mantém barra de progresso.
+      const tusHeaders = {
+        'AuthorizationSignature': tus.authorizationSignature,
+        'AuthorizationExpire': String(tus.authorizationExpire),
+        'VideoId': guid,
+        'LibraryId': String(libraryId),
+        'Tus-Resumable': '1.0.0',
+      };
+      const b64 = (v: string) => btoa(unescape(encodeURIComponent(v)));
+
+      // 2a. Criar o upload TUS
+      const createRes = await fetch(tus.endpoint, {
+        method: 'POST',
+        headers: {
+          ...tusHeaders,
+          'Upload-Length': String(file.size),
+          'Upload-Metadata': `filetype ${b64(file.type || 'video/mp4')},filename ${b64(file.name)}`,
+        },
+      });
+      if (!createRes.ok) {
+        throw new Error(`Falha ao iniciar upload TUS no BunnyCDN (Código ${createRes.status})`);
+      }
+      const uploadUrl = createRes.headers.get('Location');
+      if (!uploadUrl) throw new Error('BunnyCDN não retornou a URL de upload TUS');
+
+      // 2b. Enviar o binário (PATCH) com progresso
       await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        xhr.open('PUT', `https://video.bunnycdn.com/library/${libraryId}/videos/${guid}`, true);
-        xhr.setRequestHeader('AccessKey', apiKey);
-        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.open('PATCH', uploadUrl, true);
+        for (const [k, v] of Object.entries(tusHeaders)) xhr.setRequestHeader(k, v);
+        xhr.setRequestHeader('Content-Type', 'application/offset+octet-stream');
+        xhr.setRequestHeader('Upload-Offset', '0');
 
         xhr.upload.onprogress = (event) => {
           if (event.lengthComputable) {

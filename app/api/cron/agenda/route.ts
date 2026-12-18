@@ -11,7 +11,7 @@
  * NOTA: maxDuration = 300s para suportar múltiplos disparos com intervalo de 1 min cada.
  */
 import { NextResponse } from 'next/server';
-import { autorizadoCron, hojeBRT } from '@/lib/cron-auth';
+import { autorizadoCron, headersPropagacaoCron, hojeBRT } from '@/lib/cron-auth';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
 import {
   msgConfirmacaoVespera, msgLembreteMesmoDia,
@@ -264,7 +264,7 @@ export async function GET(req: Request) {
     if (!tipoFiltro && config.feedback.ativo && (force || horaAtual >= config.feedback.horario)) {
       try {
         const baseUrl = url.origin;
-        await fetch(`${baseUrl}/api/cron/feedback?execute=true${force ? '&force=true' : ''}`);
+        await fetch(`${baseUrl}/api/cron/feedback?execute=true${force ? '&force=true' : ''}`, { headers: headersPropagacaoCron(req) });
       } catch (err: any) {
         console.error('[cron/agenda] Erro ao invocar feedback:', err.message);
       }

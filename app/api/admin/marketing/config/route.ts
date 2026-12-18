@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getMarketingConfig, saveMarketingConfig } from '@/lib/marketing-control';
+import { requireAuth } from '@/lib/api-auth';
 
 export async function GET() {
+  const auth = await requireAuth(['studio_admin', 'studio_secretaria']);
+  if (auth.error) return auth.error;
   try {
     const config = await getMarketingConfig();
     return NextResponse.json({ ok: true, config });
@@ -11,6 +14,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const auth = await requireAuth(['studio_admin', 'studio_secretaria']);
+  if (auth.error) return auth.error;
   try {
     const body = await request.json();
     if (!body || typeof body !== 'object') {

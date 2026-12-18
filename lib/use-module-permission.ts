@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
-import { getUserRole, isOwner, ROLES } from '@/lib/auth';
+import { getTrustedRole, getLowPrivilegeRole, fromDbRole, normalizeRole, isOwner, ROLES } from '@/lib/auth';
 import { canEdit, canAccess, AdminModuleId, UserPermissions, PermissionLevel } from '@/lib/permissions';
 
 export interface ModulePermissionResult {
@@ -51,11 +51,16 @@ export function useModulePermission(moduleId: AdminModuleId): ModulePermissionRe
           .eq('id', user.id)
           .maybeSingle();
 
-        const role = profile?.role || getUserRole(user);
-        const perms: UserPermissions = profile?.permissions || user.user_metadata?.permissions || {};
+        // Papel/permissões de profiles (ou app_metadata confiável). Nada de
+        // user_metadata aqui: role/permissions/isOwner de lá são forjáveis
+        // pelo próprio usuário e concediam escrita em módulo.
+        const role = (profile?.role
+          ? normalizeRole(fromDbRole(profile.role, profile.permissions))
+          : null) ?? getTrustedRole(user) ?? getLowPrivilegeRole(user);
+        const perms: UserPermissions = profile?.permissions || {};
 
         // Se for ADMIN global e NÃO tiver restrição explícita configurada no módulo
-        if ((role === ROLES.ADMIN || user.user_metadata?.isOwner === true) && !perms[moduleId]) {
+        if (role === ROLES.ADMIN && !perms[moduleId]) {
           if (mounted) {
             setIsSuperAdmin(true);
             setLevel('write');
@@ -74,8 +79,8 @@ export function useModulePermission(moduleId: AdminModuleId): ModulePermissionRe
         }
 
         // 2. Avaliação de canEdit e canAccess
-        const hasAccess = canAccess(perms, moduleId, role);
-        const hasEdit = canEdit(perms, moduleId, role);
+        const hasAccess = canAccess(perms, moduleId, role ?? undefined);
+        const hasEdit = canEdit(perms, moduleId, role ?? undefined);
 
         if (!hasAccess) {
           if (mounted) setLevel('none');

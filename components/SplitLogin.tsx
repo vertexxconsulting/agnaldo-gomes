@@ -8,7 +8,36 @@ import Image from 'next/image';
 import { Eye, EyeOff, LogIn, ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/Button';
 import { supabase } from '@/lib/supabase';
-import { getUserRole, resolvePostLoginDest, mustChangePassword, AREA_LABELS, ROLES, type Role } from '@/lib/auth';
+import { getUserRole, getTrustedRole, getLowPrivilegeRole, fromDbRole, normalizeRole, resolvePostLoginDest, mustChangePassword, AREA_LABELS, ROLES, type Role } from '@/lib/auth';
+
+/**
+ * Papel para a trava de login dedicado, sem confiar em user_metadata
+ * privilegiado (forjável): app_metadata → profiles (próprio profile) →
+ * baixo privilégio (STUDENT/CUSTOMER). Null = desconhecido aqui (ex.: RLS
+ * não deixou ler o profile): NÃO negar nem encerrar a sessão por isso —
+ * quem decide é o proxy no servidor, que lê profiles via service role e
+ * faz o self-healing de app_metadata. Assim a equipe atual não fica
+ * trancada fora e aluno forjando ADMIN cai no gate do servidor.
+ */
+async function resolveLoginRole(user: any): Promise<Role | null> {
+  if (!user) return null;
+  const trusted = getTrustedRole(user);
+  if (trusted) return trusted;
+  try {
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role, permissions')
+      .eq('id', user.id)
+      .maybeSingle();
+    const profileRole = profile?.role
+      ? normalizeRole(fromDbRole(profile.role, profile.permissions))
+      : null;
+    if (profileRole) return profileRole;
+  } catch {
+    // segue para baixo privilégio / decisão do proxy
+  }
+  return getLowPrivilegeRole(user);
+}
 
 /**
  * Variants inspirados no Clerk SignIn de https://examples.motion.dev/react/clerk-sign-in
@@ -103,15 +132,21 @@ export function SplitLogin({
       if (!cancelled) setCheckingSession(false);
     }, 6000);
     supabase.auth.getUser()
-      .then(({ data }: { data: { user: any } }) => {
+      .then(async ({ data }: { data: { user: any } }) => {
         if (cancelled || submittedRef.current) return;
-        const role = getUserRole(data.user);
-        const roleAllowed = requiredRole
-          ? (role === requiredRole || role === ROLES.ADMIN)
-          : (allowedRoles
-              ? (allowedRoles.includes(role as Role) || role === ROLES.ADMIN)
-              : false);
-        if (roleAllowed) {
+        const role = await resolveLoginRole(data.user);
+        if (cancelled || submittedRef.current) return;
+        // Papel desconhecido no client: deixa o proxy decidir (não signOut).
+        const roleAllowed = !data.user
+          ? false
+          : role === null
+            ? true
+            : requiredRole
+              ? (role === requiredRole || role === ROLES.ADMIN)
+              : (allowedRoles
+                  ? (allowedRoles.includes(role as Role) || role === ROLES.ADMIN)
+                  : false);
+        if (roleAllowed && data.user) {
           // Mantém o "Conectando..." até a área abrir (sem flash do login).
           // Com senha padrão ativa, o destino é definir a própria senha.
           const dest = resolvePostLoginDest(role, redirectTo);
@@ -195,13 +230,17 @@ export function SplitLogin({
       setErrors({ form: 'E-mail, nickname ou senha incorretos.' });
       return;
     }
-    // Valida se a conta tem permissão para esta área (login dedicado)
-    const role = getUserRole(data.user);
-    const roleDenied = requiredRole
-      ? (role !== requiredRole && role !== ROLES.ADMIN)
-      : (allowedRoles
-          ? (!allowedRoles.includes(role as Role) && role !== ROLES.ADMIN)
-          : false);
+    // Valida se a conta tem permissão para esta área (login dedicado), com
+    // papel confiável/profiles. Desconhecido no client não nega: o proxy
+    // decide no servidor (equipe antiga sem app_metadata não fica fora).
+    const role = await resolveLoginRole(data.user);
+    const roleDenied = role === null
+      ? false
+      : requiredRole
+        ? (role !== requiredRole && role !== ROLES.ADMIN)
+        : (allowedRoles
+            ? (!allowedRoles.includes(role as Role) && role !== ROLES.ADMIN)
+            : false);
     if (roleDenied) {
       await supabase.auth.signOut();
       setErrors({
@@ -226,8 +265,9 @@ export function SplitLogin({
       if (role) {
         localStorage.setItem('ag-user-role', role);
       }
-      // Destino conforme o papel (secretaria/profissional/loja/academy têm home própria)
-      const finalRedirectTo = resolvePostLoginDest(role, redirectTo);
+      // Destino conforme o papel (secretaria/profissional/loja/academy têm
+      // home própria); papel de exibição só escolhe a tela, o proxy barra.
+      const finalRedirectTo = resolvePostLoginDest(role ?? getUserRole(data.user), redirectTo);
 
       localStorage.setItem('ag-sessao', JSON.stringify({ email: emailToAuth, sistema: finalRedirectTo, em: new Date().toISOString() }));
       // Senha padrão: primeiro acesso define a própria senha, depois entra.

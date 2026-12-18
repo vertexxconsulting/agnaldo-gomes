@@ -29,7 +29,7 @@ import type {
   Profissional, Servico, PaymentFee, ConfigTaxas, PeriodoRecebimentoComissao
 } from '@/lib/gestao-types';
 import { supabase } from '@/lib/supabase';
-import { ROLES, getUserRole, isOwner } from '@/lib/auth';
+import { ROLES, getUserRole, getTrustedRole, getLowPrivilegeRole, fromDbRole, normalizeRole, isOwner } from '@/lib/auth';
 
 const fmt = (v: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v);
 const fmtDate = (d: string) => {
@@ -372,7 +372,6 @@ export default function ComissoesPage() {
         setCurrentUser(user);
         const role = getUserRole(user);
         const owner = isOwner(user);
-        const userMeta = (user.user_metadata || {}) as Record<string, any>;
 
         const { data: profProfile } = await supabase
           .from('profiles')
@@ -380,16 +379,17 @@ export default function ComissoesPage() {
           .eq('id', user.id)
           .maybeSingle();
 
-        const effectiveRole = profProfile?.role || role;
+        // Papel de acesso: profiles/app_metadata confiável, nunca user_metadata privilegiado.
+        const effectiveRole = (profProfile?.role
+          ? normalizeRole(fromDbRole(profProfile.role, profProfile.permissions))
+          : null) ?? (user ? getTrustedRole(user) ?? getLowPrivilegeRole(user) : null) ?? '';
         const isFullAdmin = owner ||
           effectiveRole === ROLES.ADMIN ||
           effectiveRole === ROLES.STUDIO_ADMIN ||
-          effectiveRole === ROLES.STUDIO_SECRETARIA ||
-          userMeta?.role === 'admin' ||
-          userMeta?.isOwner === true;
+          effectiveRole === ROLES.STUDIO_SECRETARIA;
 
         // Profissionais não têm permissão para acessar a aba de comissões
-        if (!isFullAdmin || effectiveRole === ROLES.STUDIO_PROFISSIONAL || effectiveRole === 'PROFESSIONAL' || effectiveRole === 'studio_profissional' || effectiveRole === ROLES.STUDIO_AUXILIAR || effectiveRole === 'studio_auxiliar' || effectiveRole === 'AUXILIAR') {
+        if (!isFullAdmin || effectiveRole === ROLES.STUDIO_PROFISSIONAL || effectiveRole === 'PROFESSIONAL' || effectiveRole === ROLES.STUDIO_AUXILIAR || effectiveRole === 'AUXILIAR') {
           setAcessoNegado(true);
           setLoading(false);
           return;

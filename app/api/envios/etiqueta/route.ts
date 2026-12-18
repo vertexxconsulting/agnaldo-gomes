@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
 import { emitirEtiqueta } from '@/lib/envios';
+import { requireLojaAuth } from '@/lib/api-auth';
 
 /** Emite a etiqueta oficial (Melhor Envio) para um pedido pago. */
 export async function POST(req: Request) {
+  const auth = await requireLojaAuth();
+  if (auth.error) return auth.error;
   try {
     const body = await req.json();
     const orderId = body?.order_id;

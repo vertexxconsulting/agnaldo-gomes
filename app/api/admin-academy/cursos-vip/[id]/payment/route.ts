@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase-admin';
 import { createAsaasPaymentLink } from '@/lib/asaas';
+import { requireAcademyAuth } from '@/lib/api-auth';
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAcademyAuth();
+  if (auth.error) return auth.error;
   try {
     const { id } = await params;
     const body = await req.json();

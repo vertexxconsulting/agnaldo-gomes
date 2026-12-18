@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { Role, toDbRole, fromDbRole } from '@/lib/auth';
+import { Role, ROLES, toDbRole, fromDbRole } from '@/lib/auth';
 import { setUserNickname, normalizeNickname } from '@/lib/nicknames';
 
 export async function getAllProfiles(excludeRole?: Role) {
@@ -243,18 +243,45 @@ export async function updateUserRole(
     }
   }
 
-  // 3. Tentar atualizar os metadados do Auth
+  // 3. Atualizar os metadados do Auth. app_metadata é a fonte confiável de
+  // acesso (só o servidor grava): role/isOwner/is_auxiliar vão para lá,
+  // preservando must_change_password e demais campos existentes.
+  // user_metadata continua recebendo role/permissions só para exibição.
   try {
-    const authMeta: any = { role: newRole, permissions: perms };
-    if (extra?.avatar_url) authMeta.avatar_url = extra.avatar_url;
-    if (extra?.professional_id) authMeta.professional_id = extra.professional_id;
-    if (extra?.full_name) authMeta.full_name = extra.full_name;
-    if (perms.nickname) authMeta.nickname = perms.nickname;
+    const { data: existingAuth, error: getError } = await supabaseAdmin.auth.admin.getUserById(userId);
+    if (getError || !existingAuth?.user) {
+      // Sem ler o app_metadata atual, gravar por cima poderia apagar
+      // must_change_password. profiles já foi atualizado e o self-healing
+      // do requireAuth sincroniza app_metadata no próximo acesso à API.
+      console.warn(`Aviso: Auth não lido para ${userId}; app_metadata não gravado (self-healing corrige): ${getError?.message || 'usuário não encontrado'}`);
+    } else {
+      const authMeta: any = {
+        ...(existingAuth.user.user_metadata || {}),
+        role: newRole,
+        permissions: perms,
+        is_auxiliar: isAuxRole,
+        cargo: isAuxRole ? 'auxiliar' : null,
+        tipo: isAuxRole ? 'auxiliar' : null,
+      };
+      if (extra?.avatar_url) authMeta.avatar_url = extra.avatar_url;
+      if (extra?.professional_id) authMeta.professional_id = extra.professional_id;
+      if (extra?.full_name) authMeta.full_name = extra.full_name;
+      if (perms.nickname) authMeta.nickname = perms.nickname;
 
-    await supabaseAdmin.auth.admin.updateUserById(
-      userId,
-      { user_metadata: authMeta }
-    );
+      const { error: updateError } = await supabaseAdmin.auth.admin.updateUserById(
+        userId,
+        {
+          user_metadata: authMeta,
+          app_metadata: {
+            ...(existingAuth.user.app_metadata || {}),
+            role: newRole,
+            isOwner: newRole === ROLES.ADMIN,
+            is_auxiliar: isAuxRole,
+          },
+        }
+      );
+      if (updateError) throw updateError;
+    }
   } catch (authError: any) {
     console.warn(`Aviso: Metadados do Auth não atualizados para ${userId}: ${authError.message}`);
   }
@@ -360,20 +387,27 @@ export async function createAdminUser(userData: {
   if (userData.avatar_url) authMeta.avatar_url = userData.avatar_url;
   if (userData.professional_id) authMeta.professional_id = userData.professional_id;
 
+  const isAuxRole = userData.role === 'studio_auxiliar' || userData.role === 'AUXILIAR' || perms.is_auxiliar === true;
+
   const { data: authUser, error: authError } = await supabaseAdmin.auth.admin.createUser({
     email: userData.email,
     password: userData.password,
     email_confirm: true, // Confirma o e-mail automaticamente para acesso imediato
     user_metadata: authMeta,
-    // app_metadata só o servidor altera: a pessoa não consegue desligar a
+    // app_metadata só o servidor altera: é a fonte confiável do papel de
+    // acesso (role/isOwner/is_auxiliar) e a pessoa não consegue desligar a
     // troca obrigatória sem realmente definir uma senha nova.
-    app_metadata: { must_change_password: userData.mustChangePassword === true },
+    app_metadata: {
+      must_change_password: userData.mustChangePassword === true,
+      role: userData.role,
+      isOwner: userData.role === ROLES.ADMIN,
+      is_auxiliar: isAuxRole,
+    },
   });
 
   if (authError) throw new Error(`Erro ao criar conta no Auth: ${authError.message}`);
 
   // 3. Se for Auxiliar (Cabelo), sincronizar imediatamente em salon_professionals antes de salvar o profile
-  const isAuxRole = userData.role === 'studio_auxiliar' || userData.role === 'AUXILIAR' || perms.is_auxiliar === true;
   if (isAuxRole) {
     perms.is_auxiliar = true;
     perms.cargo = 'auxiliar';

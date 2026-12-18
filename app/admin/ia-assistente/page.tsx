@@ -30,11 +30,11 @@ export default function IAAssistentePage() {
   ]);
   const [pensandoIA, setPensandoIA] = useState(false);
 
-  // Estados do Cron / Disparo Bolten
+  // Estados do Cron / Disparo do relatório
   const [disparandoCron, setDisparandoCron] = useState(false);
   const [resultadoCron, setResultadoCron] = useState<string | null>(null);
 
-  const handleDispararCronBolten = () => {
+  const handleDispararRelatorio = () => {
     setDisparandoCron(true);
     setResultadoCron(null);
     
@@ -601,7 +601,7 @@ export default function IAAssistentePage() {
                 )}
               </div>
 
-              {/* Box de Automação Cron & Disparo Bolten */}
+              {/* Box de Automação Cron & Disparo do Relatório */}
               <div className="p-4 rounded-xl bg-gold/10 border border-gold/20 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -645,7 +645,7 @@ export default function IAAssistentePage() {
 
                 <Button
                   variant="primary"
-                  onClick={handleDispararCronBolten}
+                  onClick={handleDispararRelatorio}
                   disabled={disparandoCron}
                   className="w-full text-xs font-bold py-2.5 flex items-center justify-center gap-2 cursor-pointer shadow-md"
                 >

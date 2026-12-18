@@ -283,25 +283,6 @@ test.describe('Validações Adicionais', () => {
     expect(error.error).toBe('Horário indisponível');
   });
 
-  test('Idempotência Bolten - reenviar mesmo payload cria apenas 1 agendamento', async ({ request }) => {
-    const payload = {
-      type: 'lead.created',
-      event_id: 'bolten_test_123',
-      data: {
-        contact: { Nome: 'Cliente Bolten', Telefone: '11988887777', 'E-mail': 'bolten@test.com' },
-      },
-    };
-
-    // Enviar 3 vezes
-    for (let i = 0; i < 3; i++) {
-      const response = await request.post('/api/webhooks/bolten', { data: payload });
-      expect(response.ok()).toBeTruthy();
-    }
-
-    // Verificar se só criou 1 cliente
-    // (via API ou banco)
-  });
-
   test('Auto-inscrição removida - aluno sem matrícula recebe 403', async ({ page, request }) => {
     // Login como aluno sem matrícula no curso
     await loginAs(page, 'aluno_sem_matricula@test.com', 'senha123');

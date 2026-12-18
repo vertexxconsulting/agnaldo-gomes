@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
+import { requireAuth } from '@/lib/api-auth';
 
 export async function POST(request: Request) {
+  const auth = await requireAuth(['studio_admin']);
+  if (auth.error) return auth.error;
   try {
     const { instance } = await request.json();
     const apiUrl = process.env.EVOLUTION_API_URL;
