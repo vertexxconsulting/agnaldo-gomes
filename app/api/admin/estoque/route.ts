@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
-import { requireStudioAuth } from '@/lib/api-auth';
+import { requireModulePermission } from '@/lib/api-auth';
 import { supabaseAdmin } from '@/lib/supabase-admin';
 import { syncStoreProductsFromInventory } from '@/lib/salon-stock-sync';
 
 export async function GET(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('estoque', 'read', { profissional: 'read', auxiliar: 'read' });
   if (auth.error) return auth.error;
 
   try {
@@ -33,7 +33,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('estoque', 'write');
   if (auth.error) return auth.error;
 
   try {
@@ -73,7 +73,7 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('estoque', 'write');
   if (auth.error) return auth.error;
 
   try {

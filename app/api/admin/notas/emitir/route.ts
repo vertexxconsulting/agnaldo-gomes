@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireStudioAuth } from '@/lib/api-auth';
+import { requireModulePermission } from '@/lib/api-auth';
 import { createOrUpdateAsaasCustomer, createAsaasPayment, scheduleAsaasInvoice, ASAAS_API_KEY } from '@/lib/asaas';
 
 export async function POST(req: NextRequest) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('notas-fiscais', 'write');
   if (auth.error) return auth.error;
 
   try {

@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
-import { requireStudioAuth } from '@/lib/api-auth';
+import { requireModulePermission } from '@/lib/api-auth';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
 
 export async function GET(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('pagamentos', 'read');
   if (auth.error) return auth.error;
 
   try {
@@ -35,7 +35,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('pagamentos', 'write');
   if (auth.error) return auth.error;
 
   try {

@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
-import { requireStudioAuth } from '@/lib/api-auth';
+import { requireStudioGestao } from '@/lib/api-auth';
 import { getAllProfiles, updateUserRole, createAdminUser } from '@/lib/admin-users';
 
 export async function GET() {
-  const auth = await requireStudioAuth();
+  const auth = await requireStudioGestao();
   if (auth.error) return auth.error;
 
   try {
@@ -15,7 +15,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireStudioGestao();
   if (auth.error) return auth.error;
 
   try {

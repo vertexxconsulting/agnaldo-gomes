@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getLojaSettings, saveLojaSettings } from '@/lib/loja-settings';
-import { requireAuth } from '@/lib/api-auth';
+import { requireModulePermission } from '@/lib/api-auth';
 
-// Gestão que pode ver/editar a configuração completa (round-trip GET -> POST
-// das telas admin/api, admin/sistema e admin/fidelidade).
-const ROLES_GESTAO = ['studio_admin', 'studio_secretaria', 'loja_admin'] as const;
+// Configuração completa (round-trip GET -> POST das telas admin/api,
+// admin/sistema e admin/fidelidade): módulo loja_configuracoes
+// (loja_admin/ADMIN) + studio_admin gestor. Secretária não vê nem edita
+// o completo; o GET público abaixo devolve só o subconjunto não-sensível
+// usado pelo layout da loja e pela página pública de agendamento.
 
 export async function GET() {
   try {
@@ -14,7 +16,7 @@ export async function GET() {
     }
 
     // Gestão autenticada recebe a configuração completa.
-    const auth = await requireAuth([...ROLES_GESTAO]);
+    const auth = await requireModulePermission('loja_configuracoes', 'read', { allowRoles: ['studio_admin'] });
     if (!auth.error) {
       return NextResponse.json(settings);
     }
@@ -35,7 +37,7 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth([...ROLES_GESTAO]);
+  const auth = await requireModulePermission('loja_configuracoes', 'write', { allowRoles: ['studio_admin'] });
   if (auth.error) return auth.error;
 
   try {

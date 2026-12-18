@@ -8,10 +8,11 @@ import {
   type Role,
 } from '@/lib/auth';
 import { NextResponse } from 'next/server';
+import { DEFAULT_PERMISSIONS, type AdminModuleId, type PermissionLevel } from '@/lib/permissions';
 
 export interface AuthResult {
   error: NextResponse | null;
-  user: { id: string; role: Role; email?: string } | null;
+  user: { id: string; role: Role; email?: string; permissions?: Record<string, any>; professionalId?: string | null } | null;
   supabase: Awaited<ReturnType<typeof getSupabaseServerClient>> | null;
 }
 
@@ -191,6 +192,132 @@ export async function requireEnrollment(cursoId: string): Promise<AuthResult> {
   }
 
   return baseAuth;
+}
+
+// ── Permissão por módulo (fase 4) ─────────────────────────────────────────
+// A UI já escondia módulos por profiles.permissions, mas a API aceitava
+// qualquer papel studio (requireStudioAuth). Este helper é a matriz única
+// no servidor:
+//  - ADMIN: tudo. studio_admin: módulos do Studio. academy_admin: Academy.
+//    loja_admin: Loja. (opts.allowRoles libera gestor de outra área quando
+//    a rota é compartilhada de propósito.)
+//  - studio_secretaria: vale profiles.permissions[modulo] (write/read/none).
+//    Sem permissão explícita, módulos sensíveis (equipe, pagamentos,
+//    comissões, notas, relatórios, marketing, configurações) são NEGADOS —
+//    financeiro só com Edição explícita. Módulos operacionais (agenda,
+//    clientes, serviços, profissionais, estoque, fidelidade) caem no
+//    DEFAULT_PERMISSIONS para não travar secretária antiga sem grade salva.
+//  - studio_profissional/auxiliar: negado por padrão; a rota libera com
+//    opts.profissional/opts.auxiliar ('read'|'write') quando o trabalho
+//    legítimo exige (agenda própria, retirada de estoque). Módulos
+//    sensíveis são negados para eles mesmo com permissão explícita residual.
+//  - STUDENT/CUSTOMER: negado.
+const MODULOS_SENSIVEIS: AdminModuleId[] = [
+  'equipe', 'pagamentos', 'comissoes', 'notas-fiscais', 'relatorios', 'marketing',
+  'loja_configuracoes', 'academy_configuracoes',
+];
+
+export interface ModulePermissionOptions {
+  profissional?: PermissionLevel;
+  auxiliar?: PermissionLevel;
+  allowRoles?: Role[];
+}
+
+function nivelSuficiente(tem: PermissionLevel | undefined, precisa: 'read' | 'write'): boolean {
+  if (precisa === 'read') return tem === 'read' || tem === 'write';
+  return tem === 'write';
+}
+
+function areaDoModulo(modulo: AdminModuleId): 'studio' | 'loja' | 'academy' {
+  if (modulo.startsWith('loja_')) return 'loja';
+  if (modulo.startsWith('academy_')) return 'academy';
+  return 'studio';
+}
+
+export async function requireModulePermission(
+  modulo: AdminModuleId,
+  nivel: 'read' | 'write',
+  opts: ModulePermissionOptions = {}
+): Promise<AuthResult> {
+  const supabase = await getSupabaseServerClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) {
+    return { error: NextResponse.json({ error: 'Não autenticado' }, { status: 401 }), user: null, supabase: null };
+  }
+
+  const role = await resolveAccessRole(user);
+  let permissions: Record<string, any> = {};
+  try {
+    const admin = await getSupabaseServiceClient();
+    const { data: profile, error } = await admin
+      .from('profiles').select('permissions').eq('id', user.id).maybeSingle();
+    if (error) throw error;
+    permissions = (profile?.permissions || {}) as Record<string, any>;
+  } catch (err) {
+    // Sem ler a grade, secretária/profissional não ganha nada (fail-closed);
+    // gestor continua pelo papel.
+    console.warn('[requireModulePermission] permissions indisponíveis:', err instanceof Error ? err.message : err);
+  }
+
+  const negado: AuthResult = {
+    error: NextResponse.json({ error: 'Acesso negado: permissão insuficiente neste módulo' }, { status: 403 }),
+    user: null, supabase: null,
+  };
+  if (!role) return negado;
+
+  const ok: AuthResult = {
+    error: null,
+    user: {
+      id: user.id, role, email: user.email ?? undefined, permissions,
+      professionalId: typeof permissions.professional_id === 'string' ? permissions.professional_id : null,
+    },
+    supabase,
+  };
+
+  if (role === 'ADMIN') return ok;
+  if (opts.allowRoles?.includes(role)) return ok;
+
+  const area = areaDoModulo(modulo);
+  if (role === 'studio_admin' && area === 'studio') return ok;
+  if (role === 'academy_admin' && area === 'academy') return ok;
+  if (role === 'loja_admin' && area === 'loja') return ok;
+
+  if (role === 'studio_secretaria') {
+    if (area !== 'studio') return negado;
+    const explicita = permissions[modulo] as PermissionLevel | undefined;
+    if (explicita) return nivelSuficiente(explicita, nivel) ? ok : negado;
+    if (MODULOS_SENSIVEIS.includes(modulo)) return negado;
+    return nivelSuficiente(DEFAULT_PERMISSIONS[modulo], nivel) ? ok : negado;
+  }
+
+  if (role === 'studio_profissional' || role === 'studio_auxiliar') {
+    if (MODULOS_SENSIVEIS.includes(modulo)) return negado;
+    const liberado = role === 'studio_profissional' ? opts.profissional : (opts.auxiliar ?? opts.profissional);
+    return nivelSuficiente(liberado, nivel) ? ok : negado;
+  }
+
+  return negado;
+}
+
+/** Gestão do Studio: só ADMIN/studio_admin (equipe, financeiro estrutural). */
+export async function requireStudioGestao(): Promise<AuthResult> {
+  return requireAuth(['studio_admin']);
+}
+
+/**
+ * ID do profissional vinculado ao usuário logado (profiles.permissions.
+ * professional_id ou salon_professionals.user_id). Null se não vinculado.
+ */
+export async function getMeuProfissionalId(authUser: { id: string; professionalId?: string | null }): Promise<string | null> {
+  if (authUser.professionalId) return authUser.professionalId;
+  try {
+    const admin = await getSupabaseServiceClient();
+    const { data } = await admin
+      .from('salon_professionals').select('id').eq('user_id', authUser.id).maybeSingle();
+    return data?.id ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export function handleAuthError(result: AuthResult): NextResponse | null {

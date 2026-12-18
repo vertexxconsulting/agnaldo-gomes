@@ -33,7 +33,20 @@ function calcularDemonstrativo3Partes(
   profissionais: Profissional[],
   regrasComissao: RegraComissao[]
 ) {
-  const custoInsumos = Number(ag.product_cost ?? ag.comanda_unificada?.total_insumos ?? 0);
+  // Mesma leitura do servidor: maior valor entre declarado e detalhado
+  // (o ?? antigo perdia total_insumos quando product_cost era 0).
+  const somaInsumosDetalhes = (ag.insumos_detalhes || []).reduce(
+    (acc: number, ins: any) => acc + Number(ins.custo_total ?? 0), 0
+  );
+  const somaInsumosComanda = (ag.comanda_unificada?.insumos || []).reduce(
+    (acc: number, ins: any) => acc + Number(ins.custo_total ?? 0), 0
+  );
+  const custoInsumos = Math.max(
+    Number(ag.product_cost ?? 0),
+    Number(ag.comanda_unificada?.total_insumos ?? 0),
+    somaInsumosDetalhes,
+    somaInsumosComanda
+  );
   const numItensInsumos = ag.insumos_detalhes?.length || ag.comanda_unificada?.insumos?.length || (custoInsumos > 0 ? 1 : 0);
 
   // Produtos vendidos (Balcão / Home Care) na comanda
@@ -74,7 +87,10 @@ function calcularDemonstrativo3Partes(
   const auxiliares = ag.auxiliares_ids || [];
   const agnaldoRecebe = ag.agnaldo_recebe_comissao !== false;
 
-  const regraTitular = regrasComissao.find(r => r.professional_id === ag.profissional_id && (r.service_id === ag.servico_id || !r.service_id) && r.active);
+  // Regra específica do serviço tem prioridade sobre a geral (servidor idem;
+  // antes valia a primeira da lista, dependente da ordem de retorno).
+  const regraTitular = regrasComissao.find(r => r.professional_id === ag.profissional_id && r.service_id === ag.servico_id && r.active)
+    || regrasComissao.find(r => r.professional_id === ag.profissional_id && !r.service_id && r.active);
   const pctComissaoBase = regraTitular?.commission_pct ?? titular?.comissao_padrao ?? 50;
 
   const totalComissaoBancada = Number(((baseLiquida * pctComissaoBase) / 100).toFixed(2));
@@ -103,7 +119,11 @@ function calcularDemonstrativo3Partes(
         || regrasComissao.find(r => r.professional_id === pId && !r.service_id && r.active);
       const pctProc = regraProc?.commission_pct ?? pObj?.comissao_padrao ?? 50;
       const valProcLiq = Number(proc.valor_final ?? (proc.preco_tabela - proc.desconto_valor));
-      const insProc = Number(proc.insumos_custo ?? 0);
+      // Insumo não alocado em nenhum procedimento cai no 1º (servidor idem;
+      // comanda da agenda não grava insumos_custo e a base saía sem dedução).
+      const insumosAlocados = procsMulti.reduce((acc: number, pr: any) => acc + Number(pr.insumos_custo ?? 0), 0);
+      const insProc = Number(proc.insumos_custo ?? 0)
+        + (idx === 0 ? Math.max(0, custoInsumos - insumosAlocados) : 0);
       const baseProc = Math.max(0, valProcLiq - insProc);
       const comProcTotal = Number(((baseProc * pctProc) / 100).toFixed(2));
 
@@ -111,13 +131,22 @@ function calcularDemonstrativo3Partes(
         ? [pId, ...auxiliares]
         : [pId];
 
-      participantesProc.forEach(partId => {
+      const cedeuProc = !agnaldoRecebe && participantesProc.some(id =>
+        (profissionais.find(pr => pr.id === id)?.nome || '').toLowerCase().includes('agnaldo')
+      );
+      const receptoresProc = cedeuProc
+        ? participantesProc.filter(id => !(profissionais.find(pr => pr.id === id)?.nome || '').toLowerCase().includes('agnaldo'))
+        : participantesProc;
+      receptoresProc.forEach((partId, partIdx) => {
         const partObj = profissionais.find(pr => pr.id === partId);
         const partNome = partObj?.nome || 'Profissional';
         const isAg = partNome.toLowerCase().includes('agnaldo');
         const isAux = partId !== pId;
-        const valShare = Number((comProcTotal / participantesProc.length).toFixed(2));
-        const pctShare = Number((pctProc / participantesProc.length).toFixed(1));
+        const valorPorPessoa = Number((comProcTotal / receptoresProc.length).toFixed(2));
+        const valShare = partIdx === 0
+          ? Number((comProcTotal - valorPorPessoa * (receptoresProc.length - 1)).toFixed(2))
+          : valorPorPessoa;
+        const pctShare = cedeuProc ? pctProc : Number((pctProc / receptoresProc.length).toFixed(1));
         const existente = comissoesIndividuais.find(c => c.profissionalId === partId);
         if (existente) {
           existente.valorServico = Number((existente.valorServico + valShare).toFixed(2));
@@ -168,15 +197,16 @@ function calcularDemonstrativo3Partes(
           valor: 0,
           observacao: 'Cedeu a comissão para o(s) auxiliar(es)',
         });
-        const valorPorAux = Number((totalComissaoBancada / auxiliares.length).toFixed(2));
-        auxiliares.forEach((auxId, idx) => {
+        const receptores = titularesEAuxiliares.filter(id => id !== agnaldoId);
+        const valorPorAux = receptores.length > 0 ? Number((totalComissaoBancada / receptores.length).toFixed(2)) : 0;
+        receptores.forEach((auxId, idx) => {
           const auxNome = profissionais.find(p => p.id === auxId)?.nome || 'Auxiliar';
-          const valAux = idx === 0 ? Number((totalComissaoBancada - valorPorAux * (auxiliares.length - 1)).toFixed(2)) : valorPorAux;
+          const valAux = idx === 0 ? Number((totalComissaoBancada - valorPorAux * (receptores.length - 1)).toFixed(2)) : valorPorAux;
           comissoesIndividuais.push({
             profissionalId: auxId,
             nome: auxNome,
             isAgnaldo: false,
-            isAuxiliar: true,
+            isAuxiliar: auxId !== ag.profissional_id,
             pct: pctComissaoBase,
             valorServico: valAux,
             valorProduto: 0,
@@ -211,17 +241,15 @@ function calcularDemonstrativo3Partes(
     const vendId = prod.profissional_id || ag.profissional_id;
     const vendObj = profissionais.find(p => p.id === vendId);
     const vendNome = prod.profissional_nome || vendObj?.nome || 'Profissional';
-    const pctProd = Number(prod.comissao_pct) || (
-      vendObj?.product_commission_pct && Number(vendObj.product_commission_pct) > 0
-        ? Number(vendObj.product_commission_pct)
-        : 10
-    );
+    // Servidor idem: pct do cadastro do vendedor (padrão 10%), ignorando
+    // comissao_pct/comissao_valor gravados na comanda pelo navegador.
+    const pctProd = vendObj?.product_commission_pct && Number(vendObj.product_commission_pct) > 0
+      ? Number(vendObj.product_commission_pct)
+      : 10;
     const precoUnit = Number(prod.preco ?? prod.preco_unitario ?? 0);
     const qtd = Number(prod.qty ?? prod.quantidade ?? 1);
     const subtotalProd = Number((precoUnit * qtd).toFixed(2));
-    const comissaoProd = prod.comissao_valor != null
-      ? Number(prod.comissao_valor)
-      : Number(((subtotalProd * pctProd) / 100).toFixed(2));
+    const comissaoProd = Number(((subtotalProd * pctProd) / 100).toFixed(2));
     totalComissaoProdutos = Number((totalComissaoProdutos + comissaoProd).toFixed(2));
 
     const existente = comissoesIndividuais.find(c => c.profissionalId === vendId);
@@ -709,7 +737,7 @@ export default function AdminFinanceiro() {
 
       const unificadosIds = ag.comanda_unificada?.agendamentos_unificados_ids || [];
 
-      const ok = await confirmarFechamentoGestao({
+      const confirmacao = await confirmarFechamentoGestao({
         id: ag.id,
         paymentMethod: finalMetodo,
         totalAmount: finalValor,
@@ -717,41 +745,30 @@ export default function AdminFinanceiro() {
         agendamentosUnificadosIds: unificadosIds,
       });
 
-      if (!ok) {
-        alert('Erro ao confirmar fechamento. Tente novamente.');
+      if (!confirmacao.ok) {
+        alert(confirmacao.error || 'Erro ao confirmar fechamento. Tente novamente.');
+        return;
+      }
+      if (confirmacao.alreadyConfirmed) {
+        // Já confirmado antes (duplo clique/outra tela): não duplica caixa;
+        // sincroniza comissão (idempotente) e recarrega.
+        await sincronizarComissoesDoAgendamento({ appointmentId: ag.id });
+        await carregarAtendimentosDia(dataFiltro);
+        setEditingApptGestao(null);
+        setExtratoComandaAppt(null);
         return;
       }
 
-      // Sincroniza as comissões (Serviço + Venda de Produtos) de todos os profissionais envolvidos
-      const demoConfirmacao = calcularDemonstrativo3Partes(ag, finalValor, profissionais, regrasComissao);
-      const cliObj = clientes.find(c => c.id === ag.cliente_id);
-      const nomeCli = cliObj?.nome || 'Cliente';
-      const nomeSrv = getServicoNome(ag.servico_id, servicos);
-      await sincronizarComissoesDoAgendamento({
-        appointmentId: ag.id,
-        appointmentDate: ag.data,
-        serviceId: ag.servico_id,
-        paymentMethod: finalMetodo,
-        installments: (ag as any).installments || 1,
-        comissoes: demoConfirmacao.comissoesIndividuais
-          .filter(c => c.valor > 0)
-          .map(c => {
-            const partesNota: string[] = [];
-            if (c.valorServico > 0) {
-              partesNota.push(`Serviço (${nomeSrv}): R$ ${c.valorServico.toFixed(2)}`);
-            }
-            if (c.valorProduto > 0) {
-              partesNota.push(`Venda Produto (${c.pctProduto ?? 10}%): R$ ${c.valorProduto.toFixed(2)}`);
-            }
-            return {
-              professionalId: c.profissionalId,
-              totalAmount: finalValor,
-              commissionAmount: c.valor,
-              commissionPct: c.pct || c.pctProduto || 10,
-              notes: `Contabilizado Gestão [${nomeCli}] — ${partesNota.join(' + ')}`,
-            };
-          }),
-      });
+      // Comissão calculada e gravada no servidor a partir do agendamento
+      // confirmado (fórmula única serviço − insumos + produto). O
+      // demonstrativo acima é só prévia visual da mesma fórmula.
+      const syncComissoes = await sincronizarComissoesDoAgendamento({ appointmentId: ag.id });
+      if (!syncComissoes.ok) {
+        alert(
+          `Fechamento confirmado, mas a comissão NÃO foi gerada.\nMotivo: ${syncComissoes.error || 'erro desconhecido'}\n\n` +
+          'Abra o extrato deste atendimento e use "Re-sincronizar comissão" para tentar de novo (idempotente, não duplica nem mexe no caixa).'
+        );
+      }
 
       // Se foi em DINHEIRO e o caixa físico estiver aberto, sincroniza no caixa
       if (finalMetodo.toUpperCase() === 'DINHEIRO' && caixaAberto && finalValor > 0) {
@@ -796,49 +813,34 @@ export default function AdminFinanceiro() {
     }
 
     setBatchLoading(true);
+    const falhasComissaoLote: string[] = [];
     try {
       for (const ag of preFechadosPendentes) {
         const val = getValorEfetivo(ag);
         const met = ag.payment_method || 'DINHEIRO';
         const unificadosIds = ag.comanda_unificada?.agendamentos_unificados_ids || [];
 
-        await confirmarFechamentoGestao({
+        const confirmacaoLote = await confirmarFechamentoGestao({
           id: ag.id,
           paymentMethod: met,
           totalAmount: val,
           confirmedBy: 'Gestão do Salão',
           agendamentosUnificadosIds: unificadosIds,
         });
+        if (!confirmacaoLote.ok) {
+          falhasComissaoLote.push(`${clientes.find(c => c.id === ag.cliente_id)?.nome || 'Cliente'}: confirmação recusada (${confirmacaoLote.error || 'erro'})`);
+          continue;
+        }
+        if (confirmacaoLote.alreadyConfirmed) {
+          await sincronizarComissoesDoAgendamento({ appointmentId: ag.id });
+          continue; // já estava confirmado: sem caixa duplicado
+        }
 
-        // Sincronizar comissões (Serviço + Venda de Produtos) de cada agendamento confirmado em lote
-        const demoLote = calcularDemonstrativo3Partes(ag, val, profissionais, regrasComissao);
-        const cliLote = clientes.find(c => c.id === ag.cliente_id);
-        const srvLote = getServicoNome(ag.servico_id, servicos);
-        await sincronizarComissoesDoAgendamento({
-          appointmentId: ag.id,
-          appointmentDate: ag.data,
-          serviceId: ag.servico_id,
-          paymentMethod: met,
-          installments: (ag as any).installments || 1,
-          comissoes: demoLote.comissoesIndividuais
-            .filter(c => c.valor > 0)
-            .map(c => {
-              const partesNota: string[] = [];
-              if (c.valorServico > 0) {
-                partesNota.push(`Serviço (${srvLote}): R$ ${c.valorServico.toFixed(2)}`);
-              }
-              if (c.valorProduto > 0) {
-                partesNota.push(`Venda Produto (${c.pctProduto ?? 10}%): R$ ${c.valorProduto.toFixed(2)}`);
-              }
-              return {
-                professionalId: c.profissionalId,
-                totalAmount: val,
-                commissionAmount: c.valor,
-                commissionPct: c.pct || c.pctProduto || 10,
-                notes: `Contabilizado Gestão [${cliLote?.nome || 'Cliente'}] — ${partesNota.join(' + ')}`,
-              };
-            }),
-        });
+        // Comissão no servidor (idempotente); falha entra no resumo do lote
+        const syncLote = await sincronizarComissoesDoAgendamento({ appointmentId: ag.id });
+        if (!syncLote.ok) {
+          falhasComissaoLote.push(`${clientes.find(c => c.id === ag.cliente_id)?.nome || 'Cliente'}: ${syncLote.error || 'erro desconhecido'}`);
+        }
 
         if (met.toUpperCase() === 'DINHEIRO' && caixaAberto && val > 0) {
           try {
@@ -866,7 +868,14 @@ export default function AdminFinanceiro() {
       }
       loadFinanceiro();
       await carregarAtendimentosDia(dataFiltro);
-      alert('Todos os pré-fechamentos foram confirmados e contabilizados no sistema financeiro!');
+      if (falhasComissaoLote.length > 0) {
+        alert(
+          `Pré-fechamentos confirmados, mas a comissão NÃO foi gerada para:\n\n${falhasComissaoLote.join('\n')}\n\n` +
+          'Abra o extrato de cada um e use "Re-sincronizar comissão" (idempotente, não duplica nem mexe no caixa).'
+        );
+      } else {
+        alert('Todos os pré-fechamentos foram confirmados e contabilizados no sistema financeiro!');
+      }
     } catch (err) {
       alert('Erro ao confirmar em lote.');
     } finally {
@@ -2311,6 +2320,30 @@ export default function AdminFinanceiro() {
                   >
                     <CheckCircle2 size={16} />
                     {actionLoadingId === ag.id ? 'Confirmando...' : 'Confirmar & Contabilizar'}
+                  </Button>
+                )}
+
+                {/* Já confirmado: re-sincronizar só a comissão (idempotente,
+                    sem reconfirmar fechamento nem duplicar caixa) */}
+                {!isPending && ag.status === 'concluido' && !isReadOnly && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={actionLoadingId === ag.id}
+                    onClick={async () => {
+                      setActionLoadingId(ag.id);
+                      try {
+                        const sync = await sincronizarComissoesDoAgendamento({ appointmentId: ag.id });
+                        alert(sync.ok
+                          ? 'Comissão sincronizada no servidor (sem duplicar).'
+                          : `Comissão NÃO foi gerada.\nMotivo: ${sync.error || 'erro desconhecido'}`);
+                      } finally {
+                        setActionLoadingId(null);
+                      }
+                    }}
+                    className="text-xs"
+                  >
+                    {actionLoadingId === ag.id ? 'Sincronizando...' : 'Re-sincronizar comissão'}
                   </Button>
                 )}
               </div>

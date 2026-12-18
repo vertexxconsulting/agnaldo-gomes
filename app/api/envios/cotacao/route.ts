@@ -1,7 +1,15 @@
 import { NextResponse } from 'next/server';
 import { cotarFrete, getShippingConfig } from '@/lib/envios';
+import { requireModulePermission } from '@/lib/api-auth';
+
+// Sem chamador no front hoje (o checkout público cota via /api/loja/shipping):
+// cotação consome a conta Melhor Envio, então exige loja_pedidos em vez de
+// ficar pública. Se o checkout passar a usar esta rota, criar rota pública
+// separada com rate-limit em vez de reabrir esta.
 
 export async function POST(req: Request) {
+  const auth = await requireModulePermission('loja_pedidos', 'write', { allowRoles: ['studio_admin'] });
+  if (auth.error) return auth.error;
   try {
     const body = await req.json();
     const { cep_destino, items, subtotal } = body ?? {};
@@ -23,8 +31,10 @@ export async function POST(req: Request) {
   }
 }
 
-/** Configuração pública segura (sem token) para o checkout exibir regras */
+/** Configuração segura (sem token); leitura restrita a loja_pedidos. */
 export async function GET() {
+  const auth = await requireModulePermission('loja_pedidos', 'read', { allowRoles: ['studio_admin'] });
+  if (auth.error) return auth.error;
   try {
     const cfg = await getShippingConfig();
     return NextResponse.json({

@@ -12,10 +12,10 @@ import type {
   Agendamento, Servico, Profissional, Cliente, ProdutoEstoque, 
   ServicoProduto, FormaPagamento, PaymentFee, PacoteCliente 
 } from '@/lib/gestao-types';
-import { 
-  fetchEstoque, fetchTodosServicoProdutos, registrarMovimentacao, 
-  criarComissao, fetchItensComanda, fetchTaxasPagamento, 
-  calcularTaxaMaquininha, finalizarRecebimentoAgendamento, atualizarStatusAgendamento 
+import {
+  fetchEstoque, fetchTodosServicoProdutos, registrarMovimentacao,
+  sincronizarComissoesDoAgendamento, fetchItensComanda, fetchTaxasPagamento,
+  calcularTaxaMaquininha, finalizarRecebimentoAgendamento, atualizarStatusAgendamento
 } from '@/lib/supabase-queries';
 import { fetchPacotesClientes, abaterSessaoPacote } from '@/lib/pacotes';
 
@@ -231,12 +231,68 @@ export function CheckoutModal({
     try {
       // 1. Finalizar o atendimento principal no Supabase com forma de pagamento e total
       const pacoteSel = pacotesCliente.find(p => p.id === pacoteSelecionado);
+      const profTitularNome = profissionais.find(p => p.id === appt.profissional_id)?.nome || 'Profissional';
+      // Comanda completa gravada no pré-fechamento: é dela (e do total
+      // confirmado) que a gestão e o servidor derivam a comissão com a
+      // fórmula única (serviço − produtos − insumos). Antes este modal não
+      // gravava comanda e gerava comissão pagável divergente na hora.
+      const produtosVendaComanda = checkoutProdutos.map(prod => ({
+        inventory_id: prod.inventory_id,
+        name: estoque.find(e => e.id === prod.inventory_id)?.name || 'Produto',
+        qty: prod.qty,
+        precoOriginal: prod.precoOriginal,
+        preco: prod.preco,
+        descontoValor: prod.descontoValor,
+        profissional_id: appt.profissional_id,
+        profissional_nome: profTitularNome,
+      }));
       const okRecebimento = await finalizarRecebimentoAgendamento({
         id: appt.id,
         paymentMethod: checkoutPagamento,
         installments: numParcelas,
         totalAmount: totalGeral,
         productCost: totalCustoInsumos,
+        insumosDetalhes: checkoutInsumos,
+        comandaUnificada: {
+          cliente_id: appt.cliente_id,
+          cliente_nome: getClienteNome(appt.cliente_id),
+          data: appt.data,
+          procedimentos: [{
+            id: appt.id,
+            servico_id: appt.servico_id,
+            servico_nome: getServicoNome(appt.servico_id),
+            profissional_id: appt.profissional_id,
+            profissional_nome: profTitularNome,
+            preco_tabela: totalServico + totalExtras,
+            desconto_valor: valorDesconto,
+            desconto_pct: subtotalGeral > 0 ? Number(((valorDesconto / subtotalGeral) * 100).toFixed(1)) : 0,
+            // valor_final já sem produtos: demonstrativo da gestão soma
+            // procedimentos + produtos e precisa fechar no total cobrado
+            valor_final: Math.max(0, Number((totalGeral - totalProdutos).toFixed(2))),
+            insumos_custo: totalCustoInsumos,
+            agendamento_id: appt.id,
+          }],
+          insumos: checkoutInsumos as any,
+          produtos_venda: produtosVendaComanda,
+          produtos_comprados: produtosVendaComanda.map(pv => ({
+            inventory_id: pv.inventory_id,
+            nome: pv.name,
+            quantidade: pv.qty,
+            preco_unitario: pv.preco,
+            profissional_id: pv.profissional_id,
+            profissional_nome: pv.profissional_nome,
+          })),
+          total_bruto_servicos: totalServico + totalExtras,
+          total_descontos_servicos: valorDesconto,
+          total_liquido_servicos: Math.max(0, Number((totalGeral - totalProdutos).toFixed(2))),
+          total_produtos_venda: totalProdutos,
+          total_insumos: totalCustoInsumos,
+          total_pago_cliente: totalGeral,
+          payment_method: checkoutPagamento,
+          installments: numParcelas,
+          agendamentos_unificados_ids: [appt.id],
+          fechado_em: new Date().toISOString(),
+        },
         pacoteUtilizadoId: pacoteSelecionado || undefined,
         pacoteNome: pacoteSel?.nome_pacote || undefined,
         descontadoPacote: Boolean(pacoteSelecionado),
@@ -315,20 +371,18 @@ export function CheckoutModal({
         }
       }
 
-      // 5. Gerar comissão do profissional com o valor recebido
-      try {
-        await criarComissao({
-          appointmentId: appt.id,
-          professionalId: appt.profissional_id,
-          serviceId: appt.servico_id,
-          totalAmount: totalGeral,
-          paymentMethod: checkoutPagamento,
-          installments: numParcelas,
-          appointmentDate: appt.data,
-          taxasCustom: taxasPagamento,
-        });
-      } catch (e) {
-        console.error('Erro ao registrar comissão:', e);
+      // 5. Prévia da comissão no servidor (mesma fórmula da gestão:
+      // serviço − produtos − insumos). No pré-fechamento NADA é gravado
+      // como pagável; a comissão nasce na confirmação da gestão.
+      let previaComissaoTxt = '';
+      const previa = await sincronizarComissoesDoAgendamento({ appointmentId: appt.id });
+      if (previa.ok) {
+        const itens = (previa.comissoes ?? []).filter(c => c.valorTotal > 0);
+        previaComissaoTxt = itens.length > 0
+          ? `\nComissão prevista (gera na confirmação da gestão): ${itens.map(c => `${c.professionalName} ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(c.valorTotal)}`).join(' • ')}`
+          : '\nComissão prevista: R$ 0,00';
+      } else {
+        previaComissaoTxt = `\nAtenção: não foi possível calcular a prévia da comissão (${previa.error || 'erro desconhecido'}). O fechamento foi registrado; a gestão gera a comissão ao confirmar.`;
       }
 
       // Notificar e encerrar
@@ -337,6 +391,7 @@ export function CheckoutModal({
         `Cliente: ${getClienteNome(appt.cliente_id)}\n` +
         `Total Pré-Fechado: ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(totalGeral)} (${checkoutPagamento})\n` +
         (valorDesconto > 0 ? `Desconto: -${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(valorDesconto)}\n` : '') +
+        previaComissaoTxt + '\n' +
         `\nCliente liberada na recepção. O atendimento foi encaminhado para a Gestão do Salão na aba "Financeiro e Caixa" para conferência e contabilização final.`
       );
 
@@ -822,6 +877,15 @@ export function CheckoutModal({
                     </select>
                   </div>
                 )}
+
+                {/* Base da comissão prevista: mesma fórmula da gestão/servidor
+                    (serviço − produtos − insumos); o % vem da regra no servidor */}
+                <div className="flex justify-between items-center text-xs text-foreground/60 pt-1 border-t border-[var(--color-border)]">
+                  <span>Base da comissão prevista (serviço − produtos − insumos):</span>
+                  <span className="font-mono">
+                    {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Math.max(0, totalGeral - totalProdutos - totalCustoInsumos))}
+                  </span>
+                </div>
 
                 {/* Informação da taxa de maquininha */}
                 {taxaMaq.valorTaxa > 0 && (

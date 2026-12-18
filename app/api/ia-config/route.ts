@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
-import { requireAuth } from '@/lib/api-auth';
+import { requireModulePermission, requireStudioGestao } from '@/lib/api-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -8,7 +8,7 @@ const CHAVE_CONFIG = 'relatorio_ia';
 
 // GET – retorna config salva no banco
 export async function GET() {
-  const auth = await requireAuth(['studio_admin', 'studio_secretaria']);
+  const auth = await requireModulePermission('marketing', 'read');
   if (auth.error) return auth.error;
   try {
     const supabase = await getSupabaseServiceClient();
@@ -36,7 +36,7 @@ export async function GET() {
 
 // POST – salva config no banco
 export async function POST(req: Request) {
-  const auth = await requireAuth(['studio_admin', 'studio_secretaria']);
+  const auth = await requireStudioGestao();
   if (auth.error) return auth.error;
   try {
     const body = await req.json();

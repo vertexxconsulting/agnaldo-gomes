@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireStudioAuth } from '@/lib/api-auth';
+import { requireModulePermission } from '@/lib/api-auth';
 import { rateLimit } from '@/lib/rate-limit';
 import {
   consultarPagamentoMPServer,
@@ -22,7 +22,7 @@ import {
 const MAX_VALOR_PIX = 50_000;
 
 export async function GET(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('pagamentos', 'read');
   if (auth.error) return auth.error;
 
   const paymentId = new URL(req.url).searchParams.get('paymentId');
@@ -39,7 +39,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('pagamentos', 'write');
   if (auth.error) return auth.error;
 
   const rl = rateLimit(auth.user?.id ?? 'studio', {

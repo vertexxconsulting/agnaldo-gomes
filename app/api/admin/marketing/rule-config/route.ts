@@ -7,14 +7,14 @@
  */
 import { NextResponse } from 'next/server';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
-import { requireAuth } from '@/lib/api-auth';
+import { requireModulePermission } from '@/lib/api-auth';
 
 function settingKey(ruleId: string) {
   return `mkt_rule_cfg_${ruleId}`;
 }
 
 export async function GET(req: Request) {
-  const auth = await requireAuth(['studio_admin', 'studio_secretaria']);
+  const auth = await requireModulePermission('marketing', 'read');
   if (auth.error) return auth.error;
   const url = new URL(req.url);
   const ruleId = url.searchParams.get('ruleId');
@@ -41,7 +41,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireAuth(['studio_admin', 'studio_secretaria']);
+  const auth = await requireModulePermission('marketing', 'write');
   if (auth.error) return auth.error;
   try {
     const body = await req.json();

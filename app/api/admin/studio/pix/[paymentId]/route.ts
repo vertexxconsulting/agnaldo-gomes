@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireStudioAuth } from '@/lib/api-auth';
+import { requireModulePermission } from '@/lib/api-auth';
 import { consultarPagamentoMPServer } from '@/lib/pagamentos-studio-server';
 
 /**
@@ -11,7 +11,7 @@ export async function GET(
   _req: Request,
   { params }: { params: Promise<{ paymentId: string }> },
 ) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('pagamentos', 'read');
   if (auth.error) return auth.error;
 
   const { paymentId } = await params;
