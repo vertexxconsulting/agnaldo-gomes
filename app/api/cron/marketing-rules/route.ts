@@ -25,6 +25,11 @@ import {
   tentarObterLockDisparo,
   liberarLockDisparo,
 } from '@/lib/marketing-control';
+import {
+  getConfigFase6, dentroJanelaEnvio, carregarOptOuts, clienteOptOut,
+  carregarHistoricoMarketing, desdeHistorico, tetoAtingido,
+  reservarDisparo, concluirDisparo, comRodapeOptOut,
+} from '@/lib/cron-mensagens';
 
 export async function GET(req: Request) {
   if (!(await autorizadoCron(req))) {
@@ -43,6 +48,10 @@ export async function GET(req: Request) {
     const supabase = await getSupabaseServiceClient();
     const config = await getMarketingConfig();
     const disparosHoje = await getDisparosHoje(hoje);
+    const cfgFase6 = await getConfigFase6();
+    const optOuts = await carregarOptOuts();
+    const historico = await carregarHistoricoMarketing(desdeHistorico(hoje, cfgFase6));
+    const horaAtualInicio = horaAtualBRT();
 
     // 1. Buscar todas as regras (ou apenas uma específica)
     let regraQuery = supabase
@@ -71,7 +80,10 @@ export async function GET(req: Request) {
       horario: string;
       itens: Array<{
         tipo: string;
+        cliente_id: string | null;
         chaveUnica: string;
+        chave_legada: string;
+        bloqueado_motivo: string | null;
         nome: string | null;
         telefone: string;
         mensagem: string;
@@ -106,7 +118,8 @@ export async function GET(req: Request) {
         .eq('date', dataReferencia);
 
       if (timing === 'AFTER') {
-        agQuery = agQuery.in('status', ['COMPLETED', 'CONFIRMED']) as any;
+        // Só atendimento concluído (fase 6): CONFIRMED só confirmou presença.
+        agQuery = agQuery.eq('status', 'COMPLETED') as any;
       } else {
         // BEFORE: agendamentos futuros ativos
         agQuery = agQuery.in('status', ['CONFIRMED', 'PENDING']) as any;
@@ -136,21 +149,23 @@ export async function GET(req: Request) {
         return Array.isArray(a.servico) ? a.servico[0] : a.servico;
       };
 
-      // Deduplicação por cliente
-      const unicosPorCliente = new Map<string, AgJoin>();
-      for (const a of (agendamentos ?? []) as unknown as AgJoin[]) {
-        const c = getCliente(a);
-        const chave = c?.id || c?.phone || a.id;
-        if (!unicosPorCliente.has(chave)) unicosPorCliente.set(chave, a);
-      }
-
+      // Sem dedup por cliente (fase 6): dedup é por agendamento, na chave.
       const itens = (await Promise.all(
-        Array.from(unicosPorCliente.values()).map(async (a) => {
+        ((agendamentos ?? []) as unknown as AgJoin[]).map(async (a) => {
           const cliente = getCliente(a);
           const servico = getServico(a);
           const telefone = normalizarTelefone(cliente?.phone ?? '');
-          const chaveUnica = `mkt_rule:${regra.id}:${cliente?.id || a.id}`;
-          const jaEnviado = disparosHoje.has(chaveUnica);
+          const chaveUnica = `mkt_rule:${regra.id}:${a.id}`;
+          const chaveLegada = `mkt_rule:${regra.id}:${cliente?.id || a.id}`;
+          const jaEnviado = historico.chaves.has(chaveUnica) || disparosHoje.has(chaveLegada);
+          const horaAgendamento = (a.start_time ?? '').slice(0, 5);
+          const bloqueadoMotivo =
+            optOuts.fonte === 'indisponivel' ? 'opt_out_indisponivel'
+            : clienteOptOut(optOuts, cliente?.id, telefone) ? 'opt_out'
+            : tetoAtingido(historico.contagemMarketingPorCliente.get(cliente?.id ?? '') ?? 0, cfgFase6) ? 'teto_marketing'
+            : timing === 'BEFORE' && dataReferencia === hoje && horaAgendamento && horaAtualInicio >= horaAgendamento
+              ? 'horario_passado'
+              : null;
 
           // Substitui variáveis do template
           const vars: Record<string, string> = {
@@ -160,11 +175,14 @@ export async function GET(req: Request) {
             data: dataReferencia,
             hora: a.start_time?.slice(0, 5) ?? '',
           };
-          const mensagem = aplicarTemplate(regra.message_template ?? '', vars);
+          const mensagem = comRodapeOptOut(aplicarTemplate(regra.message_template ?? '', vars));
 
           return {
             tipo: `regra_personalizada`,
+            cliente_id: cliente?.id ?? null,
             chaveUnica,
+            chave_legada: chaveLegada,
+            bloqueado_motivo: bloqueadoMotivo,
             nome: cliente?.name ?? null,
             telefone,
             mensagem,
@@ -215,6 +233,15 @@ export async function GET(req: Request) {
       });
     }
 
+    // JANELA DE ENVIO (fase 6): nada de madrugada. force manual fura.
+    if (!force && !dentroJanelaEnvio(horaAtualBRT(), cfgFase6)) {
+      return NextResponse.json({
+        ok: true, modo: 'fora_da_janela', hoje, hora_atual_brt: horaAtualBRT(),
+        janela: { inicio: cfgFase6.janelaInicio, fim: cfgFase6.janelaFim },
+        total: totalGeral, enviados_automaticos: 0, itens_por_regra: itensPorRegra,
+      });
+    }
+
     // MODO EXECUÇÃO
     if (!evolutionConfigurada()) {
       return NextResponse.json({ ok: false, error: 'Evolution API não configurada' }, { status: 400 });
@@ -240,17 +267,25 @@ export async function GET(req: Request) {
 
         for (const item of grupo.itens) {
           if (!item.telefone) continue;
-          if (disparosHoje.has(item.chaveUnica)) continue;
+          // opt-out / teto / horário passado (fase 6)
+          if (item.bloqueado_motivo) continue;
+          if (item.ja_enviado_hoje) continue;
+          const reserva = await reservarDisparo({
+            chaveUnica: item.chaveUnica, tipo: 'regra_personalizada',
+            clienteId: item.cliente_id, telefone: item.telefone,
+          });
+          if (reserva === 'duplicado') continue;
 
           await aguardarJanelaSeguraAntesDoDisparo(config.intervalo_segundos);
 
           const r = await enviarTexto(item.telefone, item.mensagem);
+          await concluirDisparo(item.chaveUnica, r.ok);
           if (r.ok) {
             enviadosAutomaticos++;
             item.enviada_via_api = true;
             item.ja_enviado_hoje = true;
-            disparosHoje.add(item.chaveUnica);
-            await registrarDisparoHoje(item.chaveUnica, hoje);
+            disparosHoje.add(item.chave_legada);
+            await registrarDisparoHoje([item.chaveUnica, item.chave_legada], hoje);
           } else {
             falhas.push({ regra: grupo.regra_nome, nome: item.nome, error: r.error ?? '' });
           }

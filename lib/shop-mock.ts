@@ -17,7 +17,8 @@ export interface ShopProduct {
   original_price?: number | null;
   discount_pct?: number | null;
   stock_quantity: number;
-  rating: number;
+  /** Nota média real; null quando não há avaliações (nunca inventar nota). */
+  rating: number | null;
   reviews: number;
   featured?: boolean;
   tagline?: string;

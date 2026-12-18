@@ -164,12 +164,32 @@ export async function requireEnrollment(cursoId: string): Promise<AuthResult> {
     return baseAuth;
   }
 
-  const { data: enrollment, error } = await supabase
-    .from('course_enrollments')
-    .select('id')
-    .eq('user_id', user.id)
-    .eq('course_id', cursoId)
-    .maybeSingle();
+  // Fase 6: matrícula precisa estar ATIVA (status/expiração). Colunas
+  // status/expires_at vêm do SQL fase6_academy.sql; enquanto não rodar,
+  // a ausência da coluna degrada para a checagem antiga (só existência),
+  // sem trancar aluno legítimo fora.
+  let enrollment: { id: string; status?: string | null; expires_at?: string | null } | null = null;
+  let error: { code?: string; message: string } | null = null;
+  {
+    const res = await supabase
+      .from('course_enrollments')
+      .select('id, status, expires_at')
+      .eq('user_id', user.id)
+      .eq('course_id', cursoId)
+      .maybeSingle();
+    enrollment = res.data as typeof enrollment;
+    error = res.error;
+    if (error && (error.code === '42703' || error.code === 'PGRST204' || /status|expires_at/.test(error.message))) {
+      const retry = await supabase
+        .from('course_enrollments')
+        .select('id')
+        .eq('user_id', user.id)
+        .eq('course_id', cursoId)
+        .maybeSingle();
+      enrollment = retry.data as typeof enrollment;
+      error = retry.error;
+    }
+  }
 
   if (error) {
     console.error('[requireEnrollment] Erro ao verificar matrícula:', error);
@@ -180,10 +200,13 @@ export async function requireEnrollment(cursoId: string): Promise<AuthResult> {
     };
   }
 
-  if (!enrollment) {
+  const statusMatricula = String((enrollment as any)?.status || 'active').toLowerCase();
+  const expirada = Boolean((enrollment as any)?.expires_at && new Date((enrollment as any).expires_at).getTime() < Date.now());
+  const inativa = ['cancelled', 'canceled', 'revoked', 'expired', 'suspended', 'refunded', 'inactive'].includes(statusMatricula);
+  if (!enrollment || inativa || expirada) {
     return {
       error: NextResponse.json(
-        { error: 'Você não tem acesso a este curso. Faça a matrícula primeiro.' },
+        { error: expirada || inativa ? 'Sua matrícula neste curso não está ativa (expirada, cancelada ou suspensa).' : 'Você não tem acesso a este curso. Faça a matrícula primeiro.' },
         { status: 403 }
       ),
       user: null,

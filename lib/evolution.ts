@@ -80,9 +80,36 @@ async function dispararRequisicao(num: string, texto: string) {
 }
 
 /**
+ * Variação com/sem o 9º dígito do MESMO assinante, com validação estrita
+ * (auditoria fase 6): o fallback antigo tentava a variação em QUALQUER
+ * erro 400 e sem checar a faixa do número — um fixo 42 3222-1234 que
+ * falhasse virava tentativa para 42 9 3222-1234, celular de OUTRA pessoa.
+ * Regras: celular antigo de 8 dígitos começa com 6-9 (só esse ganha o 9);
+ * fixo começa com 2-5 e nunca ganha 9. Celular de 9 dígitos só perde o 9
+ * se o restante começar com 6-9 (senão viraria fixo de outra pessoa).
+ * Retorna null quando não existe variação segura.
+ */
+export function varianteNonoDigito(numNormalizado: string): string | null {
+  const d = (numNormalizado || '').replace(/\D/g, '');
+  if (!d.startsWith('55') || (d.length !== 12 && d.length !== 13)) return null;
+  const ddd = d.slice(2, 4);
+  const assinante = d.slice(4);
+  if (assinante.length === 9 && assinante.startsWith('9') && /^[6-9]/.test(assinante[1])) {
+    return `55${ddd}${assinante.slice(1)}`;
+  }
+  if (assinante.length === 8 && /^[6-9]/.test(assinante)) {
+    return `55${ddd}9${assinante}`;
+  }
+  return null;
+}
+
+/**
  * Envia mensagem de texto. Retorna ok=false com motivo quando indisponível.
- * Possui fallback automático inteligente para o formato com/sem o 9º dígito
- * para garantir compatibilidade com qualquer conta WhatsApp do Brasil.
+ * Fallback do 9º dígito: SOMENTE quando a Evolution diz explicitamente que
+ * o número não existe no WhatsApp ("exists": false) — nunca em erro
+ * genérico (400 pode ser payload/instância, e reenviar para a variação
+ * nesse caso arrisca entregar para outra pessoa ou duplicar) — e somente
+ * para a variação estrita de varianteNonoDigito().
  */
 export async function enviarTexto(numero: string, texto: string): Promise<{ ok: boolean; error?: string }> {
   if (!evolutionConfigurada()) {
@@ -95,39 +122,19 @@ export async function enviarTexto(numero: string, texto: string): Promise<{ ok: 
   }
 
   try {
-    // 1ª tentativa: com o número normalizado (com DDI 55)
-    let tentativa = await dispararRequisicao(numNormalizado, texto);
+    const tentativa = await dispararRequisicao(numNormalizado, texto);
+    if (tentativa.ok) return { ok: true };
 
-    // Se a primeira tentativa der erro de número inexistente ("exists": false) e for número BR com 9 dígitos
-    if (!tentativa.ok && (tentativa.body.includes('"exists":false') || tentativa.status === 400)) {
-      // Caso A: Se for celular BR com 9º dígito (55 + DDD + 9 dígitos = 13 caracteres)
-      // Tenta enviar sem o 9º dígito (55 + DDD + 8 dígitos = 12 caracteres)
-      if (numNormalizado.startsWith('55') && numNormalizado.length === 13) {
-        const ddd = numNormalizado.slice(2, 4);
-        const semNove = `55${ddd}${numNormalizado.slice(5)}`;
-        const tentativaSemNove = await dispararRequisicao(semNove, texto);
-        if (tentativaSemNove.ok) {
-          return { ok: true };
-        }
-      }
-
-      // Caso B: Se for celular BR com 8 dígitos (55 + DDD + 8 dígitos = 12 caracteres)
-      // Tenta enviar com o 9º dígito (55 + DDD + 9 + 8 dígitos = 13 caracteres)
-      if (numNormalizado.startsWith('55') && numNormalizado.length === 12) {
-        const ddd = numNormalizado.slice(2, 4);
-        const comNove = `55${ddd}9${numNormalizado.slice(4)}`;
-        const tentativaComNove = await dispararRequisicao(comNove, texto);
-        if (tentativaComNove.ok) {
-          return { ok: true };
-        }
+    const numeroNaoExiste = /"exists"\s*:\s*false/.test(tentativa.body);
+    if (numeroNaoExiste) {
+      const variante = varianteNonoDigito(numNormalizado);
+      if (variante && variante !== numNormalizado) {
+        const tentativaVariante = await dispararRequisicao(variante, texto);
+        if (tentativaVariante.ok) return { ok: true };
       }
     }
 
-    if (!tentativa.ok) {
-      return { ok: false, error: `Evolution ${tentativa.status}: ${tentativa.body.slice(0, 250)}` };
-    }
-
-    return { ok: true };
+    return { ok: false, error: `Evolution ${tentativa.status}: ${tentativa.body.slice(0, 250)}` };
   } catch (err: any) {
     return { ok: false, error: err.message };
   }

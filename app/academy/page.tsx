@@ -35,17 +35,17 @@ interface CursoVenda {
 const cursosVenda: CursoVenda[] = [
   {
     id: 'formacao-cortes',
-    title: 'Formacao em Cortes',
-    titulo: 'Formacao em Cortes',
+    title: 'Formação em Cortes',
+    titulo: 'Formação em Cortes',
     tituloPdf: 'FORMAÇÃO EM CORTES',
     icon: Scissors,
     description: 'Cortar cabelo é pura matemática. Deep dive em cortes estonteantes e precisão com domínio de ângulos.',
     conteudo: [
       'Cabelo longo reto e curto',
       'Pixie Cut, Butterfly, Bob Cut, Undercut e Shaggy',
-      'Tecnicas e precisao em angulos',
+      'Técnicas e precisão em ângulos',
       'Como escolher o corte ideal para cada rosto',
-      'Transicao entre estilos e manutencao do corte',
+      'Transição entre estilos e manutenção do corte',
     ],
     formato: 'Presencial · 24h',
     certificado: true,
@@ -65,12 +65,12 @@ const cursosVenda: CursoVenda[] = [
   },
   {
     id: 'tecnica-lavatorio',
-    title: 'Tecnica de Lavatorio',
-    titulo: 'Tecnica de Lavatorio',
+    title: 'Técnica de Lavatório',
+    titulo: 'Técnica de Lavatório',
     tituloPdf: 'TÉCNICA DE LAVATÓRIO',
     icon: Droplets,
-    description: 'Transforme o momento do lavatório em uma experincia única e memorável para o cliente.',
-    conteudo: ['Massagem capilar relaxante', 'Prevencao de lesoes e ergonomia', 'Experiencia de luxo e conexao com o cliente', 'Tratamentos capilares especificos', 'Tecnicas de lavagem'],
+    description: 'Transforme o momento do lavatório em uma experiência única e memorável para o cliente.',
+    conteudo: ['Massagem capilar relaxante', 'Prevenção de lesões e ergonomia', 'Experiência de luxo e conexão com o cliente', 'Tratamentos capilares específicos', 'Técnicas de lavagem'],
     formato: 'Presencial · 6h',
     certificado: true,
     thumbnail_url: '/cursos/lavatorio.jpg',
@@ -88,7 +88,7 @@ const cursosVenda: CursoVenda[] = [
     tituloPdf: 'COLORIMETRIA',
     icon: Palette,
     description: 'Domine a teoria das cores e crie tons perfeitos para cada cliente, evitando danos aos fios.',
-    conteudo: ['Teoria das cores e identificacao de tons', 'Mistura de pigmentos', 'Tecnicas de descolagem', 'Correcao de cor e manutencao', 'Cuidados pos-coloracao'],
+    conteudo: ['Teoria das cores e identificação de tons', 'Mistura de pigmentos', 'Técnicas de descoloração', 'Correção de cor e manutenção', 'Cuidados pós-coloração'],
     formato: 'Presencial · 6h',
     certificado: true,
     thumbnail_url: '/cursos/colorimetria.jpg',
@@ -151,6 +151,17 @@ const stagger: Variants = {
   },
 };
 
+// Descrição pode vir com markdown do cadastro — na vitrine vai texto limpo.
+function limparMarkdown(texto?: string | null): string {
+  return String(texto || '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .trim();
+}
+
 export default function AcademyPage() {
   const [enrolledMap, setEnrolledMap] = useState<Record<string, boolean>>({});
   const [profile, setProfile] = useState<{ id: string; email: string } | null>(null);
@@ -190,7 +201,7 @@ export default function AcademyPage() {
         // Fetch online courses from database
         const { data: onlineData } = await supabase
           .from('courses')
-          .select('*')
+          .select('id, title, description, thumbnail_url, price, current_price, original_price, stripe_payment_link, hotmart_link, status')
           .eq('status', 'PUBLISHED');
         
         if (onlineData) {
@@ -212,7 +223,7 @@ export default function AcademyPage() {
   const hardcodedMapped = cursosVenda.map(c => ({
     id: c.id,
     title: c.title,
-    description: c.description,
+    description: limparMarkdown(c.description),
     thumbnail_url: c.thumbnail_url,
     price: c.price,
     original_price: c.original_price,
@@ -232,7 +243,7 @@ export default function AcademyPage() {
     return {
       id: c.id,
       title: c.title,
-      description: c.description,
+      description: limparMarkdown(c.description),
       thumbnail_url: c.thumbnail_url || (mock ? mock.thumbnail_url : null),
       price: c.price,
       original_price: c.original_price,
@@ -249,7 +260,7 @@ export default function AcademyPage() {
     return {
       id: c.id,
       title: c.title,
-      description: c.description,
+      description: limparMarkdown(c.description),
       thumbnail_url: c.thumbnail_url || (mock ? mock.thumbnail_url : null),
       price: c.price,
       current_price: c.current_price,
@@ -290,7 +301,7 @@ export default function AcademyPage() {
             transition={{ duration: 0.6, ease: [0.32, 0.72, 0, 1] }}
             className="text-gold font-semibold tracking-[0.2em] uppercase text-xs mb-4 inline-block"
           >
-            Formacao e Educacao de Elite
+            Formação e Educação de Elite
           </motion.span>
           <motion.h1
             initial={{ opacity: 0, y: 16 }}
@@ -306,10 +317,10 @@ export default function AcademyPage() {
             transition={{ duration: 0.7, ease: [0.32, 0.72, 0, 1], delay: 0.2 }}
             className="mt-6 max-w-xl text-white/90 text-base md:text-lg leading-relaxed drop-shadow-md"
           >
-            <strong>Agnaldo Gomes</strong> — 30 anos de experiencia, formado nas academias{' '}
+            <strong>Agnaldo Gomes</strong> — 30 anos de experiência, formado nas academias{' '}
             <strong className="text-gold">Pivot Point, Toni & Guy e Llongueras</strong>.<br className="hidden md:block mt-2" />
             <br className="hidden md:block" />
-            Cursos presenciais e online que formam profissionais de elite e elevam o faturamento do seu salao.
+            Cursos presenciais e online que formam profissionais de elite e elevam o faturamento do seu salão.
           </motion.p>
           <motion.div
             initial={{ opacity: 0, y: 16 }}
@@ -359,12 +370,17 @@ export default function AcademyPage() {
             transition={{ duration: 0.7, ease: [0.32, 0.72, 0, 1] }}
           >
             <span className="inline-block rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.2em] font-medium text-gold/80 bg-gold/5 mb-2">
-              Formacao Completa
+              Formação Completa
             </span>
             <h2 className="text-2xl font-serif font-bold text-gold mb-1">Todos os Cursos</h2>
-            <p className="text-sm text-foreground/70">Formacao completa para transformar sua carreira</p>
+            <p className="text-sm text-foreground/70">Formação completa para transformar sua carreira</p>
           </motion.div>
         </motion.div>
+        {loading && complementaresComStatus.length === 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-8" aria-busy="true">
+            {[1,2,3,4].map((i) => <div key={i} className="h-72 rounded-2xl bg-foreground/5 animate-pulse" />)}
+          </div>
+        )}
         <motion.div
           variants={stagger}
           initial="initial"
@@ -385,7 +401,7 @@ export default function AcademyPage() {
                 curso={{
                   id: c.id,
                   title: c.title,
-                  description: c.description,
+                  description: limparMarkdown(c.description),
                   thumbnail_url: c.thumbnail_url,
                   price: c.price,
                   original_price: c.original_price,
@@ -415,7 +431,7 @@ export default function AcademyPage() {
             Sobre o Formador
           </h3>
           <p className="leading-relaxed max-w-2xl mx-auto">
-            Especialista em cortes, coloracao e mechas, formado nas academias <strong className="text-gold">Pivot Point, Toni & Guy e Llongueras</strong>. Iniciou a carreira aos 13 anos, com <strong>mais de 30 anos de experiencia</strong>, sendo um educador apaixonado por repassar tecnicas de elite.
+            Especialista em cortes, coloração e mechas, formado nas academias <strong className="text-gold">Pivot Point, Toni & Guy e Llongueras</strong>. Iniciou a carreira aos 13 anos, com <strong>mais de 30 anos de experiência</strong>, sendo um educador apaixonado por repassar técnicas de elite.
           </p>
           <p className="flex items-center justify-center gap-2 text-sm text-foreground/80">
             <svg className="text-gold" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z" /><circle cx="12" cy="10" r="3" /></svg>

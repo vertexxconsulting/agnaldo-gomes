@@ -59,6 +59,9 @@ export default async function EpisodioWrapper({ params }: { params: Promise<{ cu
   ]);
 
   if (!aulaRes.data) notFound();
+  // Fase 6: a aula precisa pertencer ao curso da URL (trocar aulaId na
+  // URL não abre aula de outro curso em que o aluno não está matriculado).
+  if (!moduloRes.data || moduloRes.data.course_id !== cursoId) notFound();
 
   const aula: Aula = aulaRes.data;
   const modulo: Modulo | null = moduloRes.data;
@@ -68,7 +71,7 @@ export default async function EpisodioWrapper({ params }: { params: Promise<{ cu
 
   // Find aulas do modulo atual
   const aulasDoModulo: Aula[] = aulas
-    .filter((a) => a.module_id === aula.modulo_id)
+    .filter((a) => a.module_id === (aula as any).module_id)
     .sort((a, b) => a.order_index - b.order_index)
     .map((a) => ({
       id: a.id,

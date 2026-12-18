@@ -16,6 +16,7 @@ import { NextResponse } from 'next/server';
 
 import { autorizadoCron, headersPropagacaoCron, hojeBRT } from '@/lib/cron-auth';
 import { getMarketingConfig, horaAtualBRT } from '@/lib/marketing-control';
+import { getConfigFase6, dentroJanelaEnvio } from '@/lib/cron-mensagens';
 
 // Estende o timeout da função serverless para até 300 segundos (plano Pro do Vercel)
 export const maxDuration = 300;
@@ -40,6 +41,15 @@ export async function GET(req: Request) {
     intervalo_segundos: config.intervalo_segundos,
     sessões: {},
   };
+
+  // JANELA DE ENVIO (fase 6): fora de 08h-20h BRT o dispatcher nem chama
+  // as sessões (cada rota também confere a própria janela). force manual fura.
+  const cfgFase6 = await getConfigFase6();
+  if (!force && !dentroJanelaEnvio(horaAtual, cfgFase6)) {
+    relatorio.modo = 'fora_da_janela';
+    relatorio.janela = { inicio: cfgFase6.janelaInicio, fim: cfgFase6.janelaFim };
+    return NextResponse.json({ ok: true, relatorio });
+  }
 
   try {
     // 1. ANIVERSÁRIOS

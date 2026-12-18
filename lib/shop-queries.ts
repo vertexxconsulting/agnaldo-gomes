@@ -107,8 +107,8 @@ export async function checkStock(productId: string) {
  * Converte uma linha do Supabase em ShopProduct.
  *
  * Lida com campos opcionais que podem não existir no DB:
- * - rating (numeric 3,1) → fallback 4.8
- * - reviews (integer)    → fallback aleatório 20-119
+ * - rating (numeric 3,1) → null sem avaliações reais (nunca nota inventada)
+ * - reviews (integer)    → fallback 0
  * - featured (boolean)   → fallback false
  * - tagline (text)       → fallback null
  *

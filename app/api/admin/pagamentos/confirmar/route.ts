@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireModulePermission } from '@/lib/api-auth';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
+import { creditarPontosAtendimento } from '@/lib/fidelidade-server';
 
 /**
  * Confirmação/contabilização de pagamento pela gestão (auditoria fase 4).
@@ -94,7 +95,7 @@ export async function POST(req: Request) {
     const supabase = await getSupabaseServiceClient();
     const { data: current, error: fetchErr } = await supabase
       .from('salon_appointments')
-      .select('id, status, financial_status, sub_services, payment_method, total_amount, confirmed_at, confirmed_by')
+      .select('id, customer_id, status, financial_status, sub_services, payment_method, total_amount, confirmed_at, confirmed_by')
       .eq('id', id)
       .maybeSingle();
 
@@ -122,6 +123,15 @@ export async function POST(req: Request) {
           .eq('id', id)
           .or('financial_status.is.null,financial_status.neq.CONFIRMED');
       }
+      // Fidelidade (fase 6): reconfirmar tenta creditar de novo — a
+      // idempotência (índice único/marcador) impede crédito em dobro e
+      // cura uma falha de crédito da confirmação original.
+      const fidelidade = await creditarPontosAtendimento(supabase, {
+        appointmentId: id,
+        customerId: current.customer_id,
+        valorPago: Number(current.total_amount || 0),
+        createdBy: auth.user?.email || undefined,
+      });
       return NextResponse.json({
         success: true,
         alreadyConfirmed: true,
@@ -129,6 +139,7 @@ export async function POST(req: Request) {
         financial_status: 'CONFIRMED',
         confirmed_at: metaAtual.confirmed_at || current.confirmed_at || null,
         confirmed_by: metaAtual.confirmed_by || current.confirmed_by || null,
+        fidelidade,
       });
     }
 
@@ -263,6 +274,16 @@ export async function POST(req: Request) {
       }
     }
 
+    // Fidelidade (fase 6): atendimento concluído/pago credita pontos ao
+    // cliente pelo valor confirmado. Nunca derruba a confirmação; toggle
+    // desligado ou valor zero simplesmente não credita.
+    const fidelidade = await creditarPontosAtendimento(supabase, {
+      appointmentId: id,
+      customerId: current.customer_id,
+      valorPago: valor,
+      createdBy: auth.user?.email || undefined,
+    });
+
     return NextResponse.json({
       success: true,
       alreadyConfirmed: false,
@@ -272,6 +293,7 @@ export async function POST(req: Request) {
       confirmed_by: confirmedByStr,
       total_amount: valor,
       payment_method: metodo,
+      fidelidade,
     });
   } catch (err) {
     console.error('[api/admin/pagamentos/confirmar]', err instanceof Error ? err.message : err);

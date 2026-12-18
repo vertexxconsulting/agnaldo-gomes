@@ -121,6 +121,17 @@ function getEstiloProcesso(status?: StatusAgendamento): EstiloProcessoAgenda {
 }
 
 /**
+ * Solicitação pública sem horário (status REQUESTED da fase 5): no front
+ * ela chega como 'pendente' com início/fim 00:00 (duração zero) — não é
+ * um horário de verdade e não aparece na grade. A secretaria precisa
+ * definir data/hora; o selo/filtro abaixo (fase 6) destaca essas
+ * solicitações para não ficarem invisíveis.
+ */
+function ehSolicitacaoSemHorario(a: Agendamento): boolean {
+  return a.status === 'pendente' && a.hora_inicio === '00:00' && a.hora_fim === '00:00';
+}
+
+/**
  * Container com rolagem horizontal por "clicar, segurar e arrastar".
  * Usa `overflow-x: clip` + translateX (em vez de um container rolável) para que
  * elementos `sticky` internos (cabeçalhos dos profissionais) grudem na rolagem
@@ -553,6 +564,13 @@ function AgendaContent() {
 
   // Busca de cliente na visualização da Agenda
   const [buscaClienteAgenda, setBuscaClienteAgenda] = useState('');
+  const [mostrarSolicitacoes, setMostrarSolicitacoes] = useState(false);
+  const solicitacoesSemHorario = useMemo(
+    () => agendamentos
+      .filter(ehSolicitacaoSemHorario)
+      .sort((a, b) => (a.criado_em ?? '').localeCompare(b.criado_em ?? '')),
+    [agendamentos]
+  );
 
   // Fechar dropdown de clientes ao clicar fora
   useEffect(() => {
@@ -2416,6 +2434,24 @@ function AgendaContent() {
           )}
         </div>
 
+        {/* Filtro de solicitações públicas sem horário (REQUESTED, fase 6) */}
+        {solicitacoesSemHorario.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setMostrarSolicitacoes(v => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition-colors ${mostrarSolicitacoes
+              ? 'bg-fuchsia-600 text-white border-fuchsia-600'
+              : 'bg-fuchsia-500/10 text-fuchsia-600 dark:text-fuchsia-300 border-fuchsia-500/40 hover:bg-fuchsia-500/20'}`}
+            title="Solicitações do agendamento público aguardando a secretaria definir o horário"
+          >
+            <Bell size={14} />
+            Solicitações sem horário
+            <span className="inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-fuchsia-600 text-white text-[11px] font-extrabold">
+              {solicitacoesSemHorario.length}
+            </span>
+          </button>
+        )}
+
         {/* Controles de Visualização: Densidade (Quadrado vs Largo) e Modo (Dia vs Semana) */}
         <div className="sm:ml-auto flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {/* Seletor de Densidade dos Cards dos Profissionais */}
@@ -2495,6 +2531,37 @@ function AgendaContent() {
           >
             <X size={13} /> Limpar
           </button>
+        </div>
+      )}
+
+      {mostrarSolicitacoes && solicitacoesSemHorario.length > 0 && (
+        <div className="mb-4 border-2 border-fuchsia-500/50 bg-fuchsia-500/[0.06] rounded-xl p-4">
+          <h4 className="text-fuchsia-700 dark:text-fuchsia-300 font-extrabold text-sm mb-1 flex items-center gap-2">
+            <Bell size={16} /> Solicitações aguardando definição de horário ({solicitacoesSemHorario.length})
+          </h4>
+          <p className="text-xs text-foreground/60 mb-3">
+            Pedidos do agendamento público sem data/hora definidos. Toque numa solicitação para definir o horário.
+          </p>
+          <div className="flex flex-col gap-2">
+            {solicitacoesSemHorario.map(a => (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => setSelectedAppt(a)}
+                className="text-left flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 rounded-lg bg-[var(--color-card)] border border-fuchsia-500/30 hover:border-fuchsia-500 transition-colors"
+              >
+                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider bg-fuchsia-600 text-white">
+                  Solicitação
+                </span>
+                <span className="text-sm font-bold text-foreground">{getClienteNome(a.cliente_id, clientes)}</span>
+                <span className="text-xs text-foreground/70">{getServicoNome(a.servico_id, servicos)}</span>
+                <span className="text-xs text-foreground/50">com {getProfissionalNome(a.profissional_id, profissionais)}</span>
+                <span className="text-xs text-foreground/40 ml-auto">
+                  recebida em {a.data ? new Date(`${a.data}T12:00:00`).toLocaleDateString('pt-BR') : '—'}
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -2928,8 +2995,22 @@ function AgendaContent() {
 
             {/* Detalhes (rolável em telas baixas, para os botões de ação ficarem sempre visíveis) */}
             <div className="space-y-2 mb-4 text-sm text-foreground/80 flex-1 min-h-0 overflow-y-auto pr-1">
-              <p><strong>Data:</strong> {new Date(`${selectedAppt.data}T12:00:00`).toLocaleDateString('pt-BR')}</p>
-              <p><strong>Horário:</strong> {selectedAppt.hora_inicio} às {getAgendamentoHoraFim(selectedAppt, servicos)}</p>
+              {ehSolicitacaoSemHorario(selectedAppt) ? (
+                <>
+                  <p>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider bg-fuchsia-600 text-white">
+                      Solicitação sem horário
+                    </span>
+                  </p>
+                  <p><strong>Recebida em:</strong> {new Date(`${selectedAppt.data}T12:00:00`).toLocaleDateString('pt-BR')}</p>
+                  <p><strong>Horário:</strong> a definir pela secretaria</p>
+                </>
+              ) : (
+                <>
+                  <p><strong>Data:</strong> {new Date(`${selectedAppt.data}T12:00:00`).toLocaleDateString('pt-BR')}</p>
+                  <p><strong>Horário:</strong> {selectedAppt.hora_inicio} às {getAgendamentoHoraFim(selectedAppt, servicos)}</p>
+                </>
+              )}
               <p><strong>Profissional Titular:</strong> {getProfissionalNome(selectedAppt.profissional_id, profissionais)}</p>
               {selectedAppt.auxiliares_ids && selectedAppt.auxiliares_ids.length > 0 && (
                 <div className="text-xs bg-foreground/[0.03] border border-[var(--border-subtle)] p-2.5 rounded-lg text-foreground space-y-1.5">
@@ -3002,18 +3083,18 @@ function AgendaContent() {
                 </div>
               ) : (
                 <>
-                  {selectedAppt.status === 'pendente' && (
+                  {selectedAppt.status === 'pendente' && !ehSolicitacaoSemHorario(selectedAppt) && (
                     <Button variant="primary" onClick={() => { mudarStatus(selectedAppt.id, 'confirmado'); setSelectedAppt(null); }}>
                       <Check size={16} className="mr-2" /> Confirmar
                     </Button>
                   )}
 
                   <Button
-                    variant="outline"
+                    variant={ehSolicitacaoSemHorario(selectedAppt) ? 'primary' : 'outline'}
                     className="border-gold/40 text-gold hover:bg-gold/10 flex items-center justify-center gap-2"
                     onClick={() => abrirEdicao(selectedAppt)}
                   >
-                    <Pencil size={15} /> Editar Agendamento
+                    <Pencil size={15} /> {ehSolicitacaoSemHorario(selectedAppt) ? 'Definir Horário' : 'Editar Agendamento'}
                   </Button>
 
                   {selectedAppt.status !== 'concluido' && selectedAppt.status !== 'cancelado' && selectedAppt.status !== 'no_show' && (
@@ -3029,9 +3110,11 @@ function AgendaContent() {
                       >
                         <Trash2 size={14} /> Cancelar
                       </Button>
-                      <Button variant="outline" className="text-foreground/70 border-[var(--border-subtle)] hover:bg-foreground/5 font-semibold" onClick={() => { mudarStatus(selectedAppt.id, 'no_show'); setSelectedAppt(null); }}>
-                        Faltou
-                      </Button>
+                      {!ehSolicitacaoSemHorario(selectedAppt) && (
+                        <Button variant="outline" className="text-foreground/70 border-[var(--border-subtle)] hover:bg-foreground/5 font-semibold" onClick={() => { mudarStatus(selectedAppt.id, 'no_show'); setSelectedAppt(null); }}>
+                          Faltou
+                        </Button>
+                      )}
                     </div>
                   )}
 

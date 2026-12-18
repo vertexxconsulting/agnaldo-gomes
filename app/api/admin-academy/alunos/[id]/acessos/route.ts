@@ -54,29 +54,37 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       return NextResponse.json({ error: 'Formato inválido para courseIds' }, { status: 400 });
     }
 
-    // 1. Remover todos os acessos atuais do usuário
-    const { error: deleteError } = await auth.supabase!
+    // Fase 6: troca atômica por diff — insere os novos ANTES de remover
+    // os que saíram; se o insert falhar, o aluno mantém os acessos atuais
+    // (antes apagava tudo e, se o insert falhasse, ficava sem acesso).
+    const desejados: string[] = Array.from(new Set(courseIds.map((c: unknown) => String(c))));
+    const { data: atuaisRows, error: atuaisError } = await auth.supabase!
       .from('course_enrollments')
-      .delete()
+      .select('course_id')
       .eq('user_id', id);
-
-    if (deleteError) {
-      return NextResponse.json({ error: 'Erro ao redefinir acessos' }, { status: 500 });
+    if (atuaisError) {
+      return NextResponse.json({ error: 'Erro ao ler acessos atuais' }, { status: 500 });
     }
+    const atuais = new Set<string>((atuaisRows || []).map((r: { course_id: string }) => String(r.course_id)));
+    const adicionar = desejados.filter((c) => !atuais.has(c));
+    const remover = Array.from(atuais).filter((c) => !desejados.includes(c));
 
-    // 2. Inserir novos acessos
-    if (courseIds.length > 0) {
-      const novasMatriculas = courseIds.map(courseId => ({
-        user_id: id,
-        course_id: courseId,
-      }));
-
+    if (adicionar.length > 0) {
       const { error: insertError } = await auth.supabase!
         .from('course_enrollments')
-        .insert(novasMatriculas);
-
+        .upsert(adicionar.map((courseId) => ({ user_id: id, course_id: courseId })), { onConflict: 'user_id,course_id', ignoreDuplicates: true });
       if (insertError) {
-        return NextResponse.json({ error: 'Erro ao salvar novos acessos' }, { status: 500 });
+        return NextResponse.json({ error: 'Erro ao salvar novos acessos (nenhum acesso foi removido)' }, { status: 500 });
+      }
+    }
+    if (remover.length > 0) {
+      const { error: deleteError } = await auth.supabase!
+        .from('course_enrollments')
+        .delete()
+        .eq('user_id', id)
+        .in('course_id', remover);
+      if (deleteError) {
+        return NextResponse.json({ error: 'Novos acessos salvos, mas houve erro ao remover os antigos' }, { status: 500 });
       }
     }
 

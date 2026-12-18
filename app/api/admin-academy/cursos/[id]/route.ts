@@ -247,18 +247,25 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   const { id } = await params;
 
   try {
-    const { data: modules } = await auth.supabase!.from('modules').select('id').eq('course_id', id);
+    // Fase 6: delete transacional via RPC (sql fase6_academy.sql).
+    // Sem a RPC, fallback em ordem segura CHECANDO cada etapa — antes os
+    // erros intermediários eram ignorados e sobrava curso pela metade.
+    const serviceClient = await getSupabaseServiceClient();
+    const rpc = await serviceClient.rpc('delete_course_cascade', { p_course_id: id });
+    if (!rpc.error) return NextResponse.json({ success: true });
+    if (!/delete_course_cascade|PGRST202|42883/.test(`${rpc.error.code} ${rpc.error.message}`)) {
+      return NextResponse.json({ error: rpc.error.message }, { status: 500 });
+    }
+    const { data: modules, error: modErr } = await auth.supabase!.from('modules').select('id').eq('course_id', id);
+    if (modErr) return NextResponse.json({ error: modErr.message }, { status: 500 });
     if (modules && modules.length > 0) {
       const moduleIds = modules.map((m: { id: string }) => m.id);
-      await auth.supabase!.from('lessons').delete().in('module_id', moduleIds);
-      await auth.supabase!.from('modules').delete().in('id', moduleIds);
+      const { error: e1 } = await auth.supabase!.from('lessons').delete().in('module_id', moduleIds);
+      if (e1) return NextResponse.json({ error: `Erro ao excluir aulas: ${e1.message}` }, { status: 500 });
+      const { error: e2 } = await auth.supabase!.from('modules').delete().in('id', moduleIds);
+      if (e2) return NextResponse.json({ error: `Erro ao excluir módulos: ${e2.message}` }, { status: 500 });
     }
-
-    const { error } = await auth.supabase!
-      .from('courses')
-      .delete()
-      .eq('id', id);
-
+    const { error } = await auth.supabase!.from('courses').delete().eq('id', id);
     if (error) {
       console.error('[api/admin-academy/cursos/[id]] ERRO DETALHADO AO EXCLUIR:', JSON.stringify(error, null, 2));
       return NextResponse.json({ error: error.message, details: error }, { status: 500 });
