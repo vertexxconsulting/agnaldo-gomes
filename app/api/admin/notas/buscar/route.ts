@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireStudioAuth } from '@/lib/api-auth';
+import { requireModulePermission } from '@/lib/api-auth';
 import { MOCK_SERVICOS, MOCK_PROFISSIONAIS } from '@/lib/mock-data';
 
 export async function GET(req: NextRequest) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('notas-fiscais', 'read');
   if (auth.error) return auth.error;
 
   const cpf = req.nextUrl.searchParams.get('cpf');

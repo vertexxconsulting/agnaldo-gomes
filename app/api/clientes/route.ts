@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
 import { upsertClienteMae } from '@/lib/crm-sync';
-import { requireStudioAuth } from '@/lib/api-auth';
+import { requireModulePermission, requireStudioGestao } from '@/lib/api-auth';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
 
 export async function GET(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('clientes', 'read', { profissional: 'read', auxiliar: 'read' });
   if (auth.error) return auth.error;
 
   const { searchParams } = new URL(req.url);
@@ -68,12 +68,26 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireStudioAuth();
-  if (auth.error) return auth.error;
+  // Escrita completa: gestão ou secretária com clientes=write.
+  // Profissional/auxiliar: só o cadastro rápido do meu-painel (nome+telefone,
+  // sem id) e sem sobrescrever cadastro existente (permitirAtualizacao false).
+  const authWrite = await requireModulePermission('clientes', 'write');
+  let cadastroRapido = false;
+  if (authWrite.error) {
+    const authProf = await requireModulePermission('clientes', 'read', { profissional: 'read', auxiliar: 'read' });
+    if (authProf.error || !authProf.user ||
+        (authProf.user.role !== 'studio_profissional' && authProf.user.role !== 'studio_auxiliar')) {
+      return authWrite.error;
+    }
+    cadastroRapido = true;
+  }
 
   try {
     const body = await req.json();
     const { id, codigo, nome, telefone, email, cpf, endereco, nascimento, observacoes } = body;
+    if (cadastroRapido && (id || codigo || email || cpf || endereco || nascimento || observacoes)) {
+      return NextResponse.json({ error: 'Acesso negado: permissão insuficiente neste módulo' }, { status: 403 });
+    }
 
     if (!nome || !telefone) {
       return NextResponse.json({ error: 'Nome e Telefone são obrigatórios.' }, { status: 400 });
@@ -89,7 +103,7 @@ export async function POST(req: Request) {
       endereco,
       nascimento,
       observacoes,
-    }, { permitirAtualizacao: true }); // rota autenticada do admin: pode atualizar cadastro
+    }, { permitirAtualizacao: !cadastroRapido }); // cadastro rápido não sobrescreve cliente existente
 
     return NextResponse.json({ success: true, cliente: clienteSalvo });
   } catch (err) {
@@ -100,7 +114,7 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireStudioGestao();
   if (auth.error) return auth.error;
 
   try {
@@ -149,7 +163,7 @@ export async function DELETE(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('clientes', 'write');
   if (auth.error) return auth.error;
 
   try {

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireStudioAuth } from '@/lib/api-auth';
+import { requireModulePermission } from '@/lib/api-auth';
 
 /** Máscara de PII para logs: telefone ***1234, nome só a inicial. */
 function mascararTelefone(telefone: unknown): string {
@@ -12,7 +12,7 @@ function mascararNome(nome: unknown): string {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('agenda', 'write');
   if (auth.error) return auth.error;
 
   try {

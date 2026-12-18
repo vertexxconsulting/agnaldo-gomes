@@ -99,8 +99,17 @@ function mapCliente(r: Row): Cliente {
 }
 
 function mapProfissional(r: Row): Profissional {
-  const sched = (r.weekly_schedule ?? {}) as any;
-  const metaPin = sched?._meta?.stock_pin;
+  const schedBruta = (r.weekly_schedule ?? {}) as any;
+  const metaPin = schedBruta?._meta?.stock_pin;
+  // PIN de estoque nunca vai para o objeto do front (fase 4): a validação
+  // é no servidor (POST /api/admin/estoque/pin). Sai stock_pin e o
+  // _meta.stock_pin da jornada; fica só o booleano stock_pin_definido.
+  const sched = { ...schedBruta };
+  if (sched._meta && typeof sched._meta === 'object') {
+    const { stock_pin: _metaPinOmitido, ...metaResto } = sched._meta;
+    sched._meta = metaResto;
+  }
+  const stockPinDefinido = Boolean(r.stock_pin_definido ?? metaPin ?? r.stock_pin);
   const metaPeriodo = sched?._meta?.periodo_recebimento;
   const rawCat = r.categoria ?? r.category ?? null;
   const dbCategoria = typeof rawCat === 'string' && rawCat.trim() ? rawCat.trim() : null;
@@ -131,7 +140,8 @@ function mapProfissional(r: Row): Profissional {
     especialidades: r.specialties ?? r.especialidades ?? [],
     ativo: r.active ?? r.ativo ?? true,
     jornada_semanal: sched as Profissional['jornada_semanal'],
-    stock_pin: r.stock_pin || metaPin || null,
+    stock_pin: null,
+    stock_pin_definido: stockPinDefinido,
     periodo_recebimento: (r.commission_frequency || metaPeriodo || 'semanal') as PeriodoRecebimentoComissao,
     criado_em: r.created_at ?? '',
     atualizado_em: r.updated_at ?? undefined,
@@ -142,7 +152,9 @@ function mapProfissional(r: Row): Profissional {
     is_auxiliar: isAux,
     comissao_padrao: r.comissao_padrao != null ? Number(r.comissao_padrao) : undefined,
     product_commission_pct: (r.product_commission_pct != null && Number(r.product_commission_pct) > 0) ? Number(r.product_commission_pct) : 10,
-  };
+    // stock_pin_definido ainda não está no tipo Profissional (gestao-types);
+    // as telas leem via (prof as any).stock_pin_definido.
+  } as Profissional;
 }
 
 function mapServico(r: Row): Servico {
@@ -324,9 +336,16 @@ export async function fetchProfissionais(): Promise<Profissional[]> {
     console.warn('[fetchProfissionais] API server falhou, tentando client-side:', err);
   }
 
+  // Fallback client-side: colunas explícitas, SEM a coluna stock_pin.
+  // RESÍDUO conhecido: weekly_schedule ainda vem inteiro porque a jornada
+  // (dias/_meta de período e auxiliar) mora nele, e o _meta pode carregar
+  // o PIN (hasheado após a migração; texto puro legado até a 1ª validação
+  // ou redefinição). mapProfissional remove o PIN do objeto entregue às
+  // telas, mas quem lê a resposta crua do Supabase com sessão válida ainda
+  // enxerga o _meta — fechar isso é a fase de RLS/view sem _meta.
   const { data, error } = await supabase
     .from(TBL.profissionais)
-    .select('*')
+    .select('id, name, photo_url, categoria, specialties, active, weekly_schedule, created_at, updated_at, user_id, email, role_title, product_commission_pct, commission_frequency')
     .order('name');
 
   if (error) {
@@ -339,7 +358,7 @@ export async function fetchProfissionais(): Promise<Profissional[]> {
 export async function fetchProfissionalPorId(id: string): Promise<Profissional | null> {
   const { data, error } = await supabase
     .from(TBL.profissionais)
-    .select('*')
+    .select('id, name, photo_url, categoria, specialties, active, weekly_schedule, created_at, updated_at, user_id, email, role_title, product_commission_pct, commission_frequency')
     .eq('id', id)
     .single();
 
@@ -853,123 +872,35 @@ export async function confirmarFechamentoGestao(params: {
   totalAmount?: number;
   confirmedBy?: string;
   agendamentosUnificadosIds?: string[];
-}): Promise<boolean> {
-  // 1. Prioriza a rota de API segura no servidor para garantir execução com privilégios de serviço
-  if (typeof window !== 'undefined') {
-    try {
-      const res = await fetch('/api/admin/pagamentos/confirmar', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      });
-      if (res.ok) {
-        return true;
-      }
-      const errData = await res.json().catch(() => ({}));
-      console.warn('[confirmarFechamentoGestao] API retornou erro, tentando fallback:', errData);
-    } catch (apiErr) {
-      console.warn('[confirmarFechamentoGestao] Falha de rede na API, tentando fallback direto:', apiErr);
+}): Promise<{ ok: boolean; alreadyConfirmed?: boolean; error?: string }> {
+  // Confirmação SÓ pela rota do servidor (trava de estado, valor/método
+  // conferidos, auth pagamentos=write). Sem fallback direto no Supabase:
+  // um 403/409/422 aqui é decisão do servidor, não falha a contornar.
+  try {
+    const res = await fetch('/api/admin/pagamentos/confirmar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: data?.error || `Erro ${res.status} ao confirmar fechamento` };
     }
+    return { ok: true, alreadyConfirmed: data?.alreadyConfirmed === true };
+  } catch (err: any) {
+    console.warn('[confirmarFechamentoGestao] Falha de rede:', err);
+    return { ok: false, error: 'Falha de comunicação ao confirmar. Tente novamente.' };
   }
-
-  // 2. Fallback direto caso esteja fora do navegador ou a API esteja indisponível
-  const { data: current } = await supabase
-    .from(TBL.agendamentos)
-    .select('sub_services, payment_method, total_amount')
-    .eq('id', params.id)
-    .maybeSingle();
-
-  const currentSubs = Array.isArray(current?.sub_services) ? current.sub_services : [];
-  const metaObj = currentSubs.find((s: any) => s?._meta) || { _meta: true };
-  const nowIso = new Date().toISOString();
-  const confirmedByStr = params.confirmedBy || 'Gestão';
-
-  metaObj.financial_status = 'CONFIRMED';
-  metaObj.confirmed_at = nowIso;
-  metaObj.confirmed_by = confirmedByStr;
-
-  const cleanSubs = currentSubs.filter((s: any) => !s?._meta);
-  cleanSubs.push(metaObj);
-
-  const patch: Row = {
-    status: 'COMPLETED',
-    financial_status: 'CONFIRMED',
-    confirmed_at: nowIso,
-    confirmed_by: confirmedByStr,
-    sub_services: cleanSubs,
-  };
-
-  if (params.paymentMethod) patch.payment_method = params.paymentMethod;
-  if (params.totalAmount != null) patch.total_amount = params.totalAmount;
-
-  const { error } = await supabase
-    .from(TBL.agendamentos)
-    .update(patch)
-    .eq('id', params.id);
-
-  if (error) {
-    logSupabaseError(`[supabase] confirmarFechamentoGestao(${params.id}) error:`, error);
-    return false;
-  }
-
-  // Se houver agendamentos secundários unificados nesta comanda, confirma-os também com total_amount: 0
-  if (params.agendamentosUnificadosIds && params.agendamentosUnificadosIds.length > 0) {
-    for (const secId of params.agendamentosUnificadosIds) {
-      if (secId && secId !== params.id) {
-        try {
-          const { data: secCurrent } = await supabase
-            .from(TBL.agendamentos)
-            .select('sub_services')
-            .eq('id', secId)
-            .maybeSingle();
-          const secSubs = Array.isArray(secCurrent?.sub_services) ? secCurrent.sub_services : [];
-          const secMeta = secSubs.find((s: any) => s?._meta) || { _meta: true };
-          secMeta.financial_status = 'CONFIRMED';
-          secMeta.confirmed_at = nowIso;
-          secMeta.confirmed_by = confirmedByStr;
-          const cleanSecSubs = secSubs.filter((s: any) => !s?._meta);
-          cleanSecSubs.push(secMeta);
-
-          await supabase
-            .from(TBL.agendamentos)
-            .update({
-              status: 'COMPLETED',
-              financial_status: 'CONFIRMED',
-              confirmed_at: nowIso,
-              confirmed_by: confirmedByStr,
-              total_amount: 0,
-              payment_method: params.paymentMethod || 'UNIFICADO',
-              sub_services: cleanSecSubs
-            })
-            .eq('id', secId);
-        } catch (secErr) {
-          console.warn('Erro ao sincronizar agendamento unificado secundário:', secId, secErr);
-        }
-      }
-    }
-  }
-
-  return true;
 }
-
-// ── PROFISSIONAIS MUTATIONS ──────────────────────────────
-
-/** Traduz erros comuns do Supabase/RLS para mensagens amigáveis */
 function traduzirErro(error: any): string {
   const msg: string = error?.message ?? String(error);
   if (msg.includes('row-level security') || msg.includes('permission denied')) {
     return 'Permissão negada pelo banco. Faça login no painel (/login) com uma conta ADMIN.';
   }
-  if (msg.includes('duplicate key')) {
-    return 'Já existe um registro com esses dados.';
-  }
-  if (msg.includes('Could not find the table')) {
-    return 'Tabela não encontrada no banco — rode o schema SQL.';
-  }
+  if (msg.includes('duplicate key')) return 'Já existe um registro com esses dados.';
+  if (msg.includes('Could not find the table')) return 'Tabela não encontrada no banco — rode o schema SQL.';
   return msg;
 }
-
-// ── CLIENTES MUTATIONS ────────────────────────────────────
 
 export async function criarCliente(payload: {
   nome: string;
@@ -1056,9 +987,9 @@ export async function criarProfissional(payload: {
   }
 
   const sched = (payload.jornada_semanal ?? {}) as any;
-  if (payload.stock_pin) {
-    sched._meta = { ...sched._meta, stock_pin: payload.stock_pin };
-  }
+  // PIN nunca é gravado pelo client (texto puro): só via PUT
+  // /api/admin/estoque/pin (gestão, hasheado no servidor).
+  if (sched._meta?.stock_pin) { const { stock_pin: _omitido, ...meta } = sched._meta; sched._meta = meta; }
   if (payload.periodo_recebimento) {
     sched._meta = { ...sched._meta, periodo_recebimento: payload.periodo_recebimento };
   }
@@ -1143,10 +1074,7 @@ export async function atualizarProfissional(id: string, payload: Partial<{
 
   if (payload.jornada_semanal !== undefined || payload.stock_pin !== undefined || payload.periodo_recebimento !== undefined) {
     const sched = (payload.jornada_semanal ? { ...payload.jornada_semanal } : {}) as any;
-    if (payload.stock_pin !== undefined) {
-      sched._meta = { ...sched._meta, stock_pin: payload.stock_pin };
-      patch.stock_pin = payload.stock_pin;
-    }
+    // stock_pin ignorado no fallback: PIN só via rota do servidor (hash).
     if (payload.periodo_recebimento !== undefined) {
       sched._meta = { ...sched._meta, periodo_recebimento: payload.periodo_recebimento };
       patch.commission_frequency = payload.periodo_recebimento;
@@ -1631,20 +1559,27 @@ export async function registrarMovimentacao(
 }
 
 /**
- * Valida a senha/PIN informada contra a senha do profissional.
- * Permite a senha cadastrada do profissional, ou o padrão inicial '1234',
- * ou senhas administrativas de contingência ('admin', 'admin123').
+ * Valida o PIN de estoque do profissional NO SERVIDOR (fase 4).
+ * Antes comparava no navegador contra o PIN exposto na lista de
+ * profissionais e aceitava senhas universais — removido. Agora chama
+ * POST /api/admin/estoque/pin, que confere o PIN individual (hash) com
+ * rate limit. Fail-closed: qualquer erro de rede/servidor retorna false.
+ * ATENÇÃO chamadores: é async — usar `await validarSenhaProfissional(...)`.
  */
-export function validarSenhaProfissional(prof?: Profissional | null, senhaInformada?: string): boolean {
-  if (!prof || !senhaInformada) return false;
-  const pinCorreto = String(prof.stock_pin || (prof.jornada_semanal as any)?._meta?.stock_pin || '1234').trim();
-  const digitado = String(senhaInformada).trim();
-  return (
-    digitado === pinCorreto ||
-    digitado === '1234' ||
-    digitado.toLowerCase() === 'admin' ||
-    digitado.toLowerCase() === 'admin123'
-  );
+export async function validarSenhaProfissional(prof?: Profissional | null, senhaInformada?: string): Promise<boolean> {
+  if (!prof?.id || !senhaInformada?.trim()) return false;
+  try {
+    const res = await fetch('/api/admin/estoque/pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profissionalId: prof.id, pin: senhaInformada.trim() }),
+    });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => ({}));
+    return data?.ok === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Busca movimentações de um produto */
@@ -1862,8 +1797,13 @@ export interface ResultadoCalculoTaxa {
   valorLiquido: number;
 }
 
-/** Busca todas as regras de taxas de maquininhas e configurações gerais */
+/**
+ * Busca todas as regras de taxas de maquininhas e configurações gerais.
+ * Erro de leitura LANÇA: antes retornava taxas fictícias (Pix 0,99%, débito
+ * 1,99%...) que viravam valor financeiro na tela sem ninguém perceber.
+ */
 export async function fetchTaxasPagamento(): Promise<{ taxas: PaymentFee[]; config: ConfigTaxas }> {
+  let apiErro: string | null = null;
   try {
     const res = await fetch('/api/admin/taxas');
     if (res.ok) {
@@ -1873,38 +1813,28 @@ export async function fetchTaxasPagamento(): Promise<{ taxas: PaymentFee[]; conf
         config: data.config ?? { descontarTaxaComissao: true },
       };
     }
-  } catch (e) {
-    console.warn('[fetchTaxasPagamento API error, fallback direto]', e);
+    apiErro = `API de taxas respondeu ${res.status}`;
+  } catch (e: any) {
+    apiErro = e?.message || 'falha de rede na API de taxas';
   }
 
-  // Fallback direto via Supabase client
-  try {
-    const { data, error } = await supabase
-      .from('payment_fees')
-      .select('*')
-      .order('active', { ascending: false })
-      .order('payment_type', { ascending: true })
-      .order('fee_percentage', { ascending: true });
-    if (!error && data) {
-      return {
-        taxas: data as PaymentFee[],
-        config: { descontarTaxaComissao: true },
-      };
-    }
-  } catch (err) {
-    logSupabaseError('[fetchTaxasPagamento supabase]', err);
+  // Fallback de leitura direta via Supabase client (mesma fonte, sem mock)
+  const { data, error } = await supabase
+    .from('payment_fees')
+    .select('*')
+    .order('active', { ascending: false })
+    .order('payment_type', { ascending: true })
+    .order('fee_percentage', { ascending: true });
+  if (!error && data) {
+    return {
+      taxas: data as PaymentFee[],
+      config: { descontarTaxaComissao: true },
+    };
   }
 
-  return {
-    taxas: [
-      { id: '1', name: 'Dinheiro', payment_type: 'dinheiro', fee_percentage: 0, fee_fixed: 0, days_to_receive: 0, active: true, created_at: '' },
-      { id: '2', name: 'Pix', payment_type: 'pix', fee_percentage: 0.99, fee_fixed: 0, days_to_receive: 0, active: true, created_at: '' },
-      { id: '3', name: 'Débito', payment_type: 'debito', fee_percentage: 1.99, fee_fixed: 0, days_to_receive: 1, active: true, created_at: '' },
-      { id: '4', name: 'Crédito à Vista', payment_type: 'credito', fee_percentage: 3.19, fee_fixed: 0, days_to_receive: 30, active: true, created_at: '' },
-      { id: '5', name: 'Crédito Parcelado', payment_type: 'credito', fee_percentage: 3.79, fee_fixed: 0, days_to_receive: 30, active: true, created_at: '' },
-    ],
-    config: { descontarTaxaComissao: true },
-  };
+  throw new Error(
+    `Não foi possível carregar as taxas de pagamento (${apiErro || 'erro desconhecido'}${error ? `; leitura direta: ${error.message}` : ''}). Nenhuma taxa fictícia foi aplicada.`
+  );
 }
 
 /** Cria ou atualiza uma regra de taxa de maquininha */
@@ -2035,43 +1965,19 @@ export function calcularTaxaMaquininha(
     }
   }
 
-  // Fallbacks padrão inteligentes
-  let pct = 0;
-  let fixed = 0;
-  let days = 0;
-  let nome = normMethod;
-
-  if (normMethod === 'PIX') {
-    pct = 0.99;
-    days = 0;
-    nome = 'Pix';
-  } else if (normMethod === 'DEBITO') {
-    pct = 1.99;
-    days = 1;
-    nome = 'Débito';
-  } else if (normMethod === 'CREDITO') {
-    if (numParc <= 1) {
-      pct = 3.19;
-      days = 30;
-      nome = 'Crédito à Vista';
-    } else {
-      pct = 3.79 + (0.5 * (numParc - 1));
-      days = 30;
-      nome = `Crédito Parcelado (${numParc}x)`;
-    }
-  }
-
-  const valorTaxa = Number(((valorBruto * (pct / 100)) + fixed).toFixed(2));
-  const valorLiquido = Math.max(0, Number((valorBruto - valorTaxa).toFixed(2)));
-
+  // Sem regra cadastrada para a forma de pagamento: taxa zero e explícita.
+  // Antes havia percentuais fictícios (Pix 0,99%, crédito 3,19%...) que
+  // apareciam como se fossem a taxa real da maquininha. Só o prazo de
+  // vencimento mantém a convenção (crédito D+30, débito D+1).
+  const days = normMethod === 'CREDITO' ? 30 : normMethod === 'DEBITO' ? 1 : 0;
   return {
     regra: null,
-    regraNome: nome,
-    feePercentage: pct,
-    feeFixed: fixed,
+    regraNome: `${normMethod} (sem regra de taxa cadastrada)`,
+    feePercentage: 0,
+    feeFixed: 0,
     daysToReceive: days,
-    valorTaxa,
-    valorLiquido,
+    valorTaxa: 0,
+    valorLiquido: valorBruto,
   };
 }
 
@@ -2080,123 +1986,55 @@ export function getTaxaCartao(method: FormaPagamento, parcelas: number, taxas?: 
   return calcularTaxaMaquininha(method, parcelas, 100, taxas).feePercentage;
 }
 
-/** Cria comissão + parcelas ao finalizar atendimento */
-export async function criarComissao(params: {
-  appointmentId: string;
-  professionalId: string;
-  serviceId: string;
-  totalAmount: number;
-  paymentMethod: FormaPagamento;
-  installments: number;
-  appointmentDate: string; // YYYY-MM-DD
-  taxasCustom?: PaymentFee[];
-  descontarTaxaMaquininha?: boolean;
-  customCommissionAmount?: number;
-  customPct?: number;
-  notes?: string;
-}): Promise<{ ok: boolean; commissionId?: string; error?: string }> {
-  const pct = params.customPct != null 
-    ? params.customPct 
-    : await getComissaoPct(params.professionalId, params.serviceId);
+// ── Comissão no servidor (fase 4B) ─────────────────────────
+// Cálculo e gravação vivem em lib/comissoes-server.ts, atrás das rotas
+// /api/admin/comissoes/sincronizar e /api/admin/comissoes/balcao. O
+// navegador só pede; valores calculados no cliente são ignorados pelo
+// servidor, que deriva tudo do agendamento gravado no banco. Nenhum insert
+// direto em salon_commissions pelo client.
 
-  if (pct === 0 && params.customCommissionAmount == null) return { ok: true }; // sem regra de comissão configurada
-
-  let numParcelas = params.paymentMethod === 'CREDITO' ? Math.max(1, params.installments) : 1;
-
-  // 1. Busca regras de taxas e configuração se não foram passadas
-  let taxas = params.taxasCustom;
-  let descontar = params.descontarTaxaMaquininha;
-
-  if (!taxas || descontar === undefined) {
-    try {
-      const configData = await fetchTaxasPagamento();
-      if (!taxas) taxas = configData.taxas;
-      if (descontar === undefined) descontar = configData.config.descontarTaxaComissao;
-    } catch {
-      descontar = true;
-    }
-  }
-
-  // 2. Lógica de Taxas do Cartão: Descontar a taxa da operadora antes de calcular a comissão
-  const taxaCalc = calcularTaxaMaquininha(params.paymentMethod, numParcelas, params.totalAmount, taxas);
-  const valorBaseSplit = descontar ? taxaCalc.valorLiquido : params.totalAmount;
-
-  // 3. Calcula a comissão sobre a base (líquida após taxa da maquininha se ativo) ou usa valor explícito
-  const totalComissao = params.customCommissionAmount != null
-    ? params.customCommissionAmount
-    : Number((valorBaseSplit * pct / 100).toFixed(2));
-  const valorParcela = Number((totalComissao / numParcelas).toFixed(2));
-
-  // 4. Insere comissão
-  const { data: com, error: comErr } = await supabase.from(TBL_COM.commissions).insert({
-    appointment_id: params.appointmentId,
-    professional_id: params.professionalId,
-    total_amount: params.totalAmount,
-    commission_pct: pct,
-    total_commission: totalComissao,
-    installments: numParcelas,
-    payment_method: params.paymentMethod,
-    status: 'PENDING',
-  }).select('id').single();
-
-  if (comErr || !com?.id) {
-    logSupabaseError('[criarComissao insert]', comErr);
-    return { ok: false, error: comErr?.message };
-  }
-
-  // 5. Insere parcelas com data de vencimento baseada no prazo real de compensação
-  const baseDate = new Date(params.appointmentDate + 'T12:00:00');
-  const daysToReceive = taxaCalc.daysToReceive;
-
-  const parcelas = Array.from({ length: numParcelas }, (_, i) => {
-    const due = new Date(baseDate);
-    if (params.paymentMethod === 'CREDITO') {
-      // Usa o prazo da operadora (ex: D+30 por parcela)
-      const diasPrazo = daysToReceive > 0 ? daysToReceive : 30;
-      due.setDate(due.getDate() + diasPrazo * (i + 1));
-    } else if (params.paymentMethod === 'DEBITO') {
-      // Débito: D+1 ou D+0
-      due.setDate(due.getDate() + daysToReceive);
-    } else {
-      // Dinheiro, PIX: disponível de imediato (D+0)
-      if (i > 0) due.setMonth(due.getMonth() + i);
-    }
-
-    const noteTaxa = taxaCalc.valorTaxa > 0
-      ? `Taxa ${taxaCalc.regraNome} (${taxaCalc.feePercentage}% = -${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(taxaCalc.valorTaxa)})${descontar ? ' descontada da base' : ' (salão absorveu)'}`
-      : null;
-    const finalNote = [params.notes, noteTaxa].filter(Boolean).join(' | ') || null;
-
-    return {
-      commission_id: com.id,
-      installment_number: i + 1,
-      amount: i === numParcelas - 1
-        ? Number((totalComissao - valorParcela * (numParcelas - 1)).toFixed(2)) // ajuste de centavos
-        : valorParcela,
-      due_date: due.toISOString().split('T')[0],
-      status: 'PENDING',
-      notes: finalNote,
-    };
+async function postComissaoRoute(path: string, body: Record<string, any>): Promise<any> {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
   });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error || `Erro ${res.status} ao registrar comissão`);
+  }
+  return json;
+}
 
-  const { error: parcErr } = await supabase.from(TBL_COM.installments).insert(parcelas);
-  if (parcErr) { logSupabaseError('[criarComissao parcelas]', parcErr); }
-
-  return { ok: true, commissionId: com.id };
+export interface ComissaoPreviaItem {
+  professionalId: string;
+  professionalName: string;
+  valorServico: number;
+  valorProduto: number;
+  valorTotal: number;
+  pctServico: number;
+  pctProduto: number | null;
+  commissionId?: string;
+  preservada?: boolean;
 }
 
 /**
- * Sincroniza (cria ou atualiza sem duplicar) as comissões de serviço + venda de produtos de um agendamento.
- * Preserva comissões já pagas (PAID) e substitui comissões pendentes (PENDING) caso o fechamento seja ajustado.
+ * Sincroniza as comissões de um agendamento no servidor.
+ * Pré-fechamento (PENDING_CONFIRMATION): retorna só a prévia calculada
+ * (previa: true), sem gravar comissão pagável. Após a confirmação da
+ * gestão: grava/atualiza de forma idempotente, preservando já pagas.
+ * Os campos antigos (comissoes, paymentMethod, taxasCustom...) são aceitos
+ * por compatibilidade dos chamadores, mas ignorados: o servidor deriva
+ * serviço, insumos, produtos, regras, split e taxa do banco.
  */
 export async function sincronizarComissoesDoAgendamento(params: {
   appointmentId: string;
-  appointmentDate: string;
-  serviceId: string;
-  paymentMethod: FormaPagamento | string;
+  appointmentDate?: string;
+  serviceId?: string;
+  paymentMethod?: FormaPagamento | string;
   installments?: number;
   taxasCustom?: PaymentFee[];
-  comissoes: Array<{
+  comissoes?: Array<{
     professionalId: string;
     serviceId?: string;
     totalAmount: number;
@@ -2204,457 +2042,172 @@ export async function sincronizarComissoesDoAgendamento(params: {
     commissionPct: number;
     notes?: string;
   }>;
-}): Promise<{ ok: boolean }> {
+}): Promise<{ ok: boolean; error?: string; previa?: boolean; comissoes?: ComissaoPreviaItem[] }> {
   try {
-    // 1. Verificar comissões existentes deste agendamento
-    const { data: existentes } = await supabase
-      .from(TBL_COM.commissions)
-      .select('id, professional_id, status')
-      .eq('appointment_id', params.appointmentId);
-
-    const pendentesIds = (existentes ?? [])
-      .filter((c: any) => c.status === 'PENDING')
-      .map((c: any) => c.id);
-    const pagosProfIds = new Set(
-      (existentes ?? [])
-        .filter((c: any) => c.status === 'PAID' || c.status === 'PARTIAL')
-        .map((c: any) => c.professional_id)
-    );
-
-    if (pendentesIds.length > 0) {
-      await supabase.from(TBL_COM.installments).delete().in('commission_id', pendentesIds);
-      await supabase.from(TBL_COM.commissions).delete().in('id', pendentesIds);
-    }
-
-    const normMethod = String(params.paymentMethod || 'DINHEIRO').toUpperCase();
-    const metodoFinal: FormaPagamento = normMethod.includes('CREDITO') || normMethod.includes('CRÉDITO')
-      ? 'CREDITO'
-      : normMethod.includes('DEBITO') || normMethod.includes('DÉBITO')
-      ? 'DEBITO'
-      : normMethod.includes('PIX')
-      ? 'PIX'
-      : 'DINHEIRO';
-
-    for (const item of params.comissoes) {
-      if (!item.professionalId || item.commissionAmount <= 0) continue;
-      if (pagosProfIds.has(item.professionalId)) continue;
-
-      await criarComissao({
-        appointmentId: params.appointmentId,
-        professionalId: item.professionalId,
-        serviceId: item.serviceId || params.serviceId,
-        totalAmount: item.totalAmount,
-        paymentMethod: metodoFinal,
-        installments: params.installments || 1,
-        appointmentDate: params.appointmentDate,
-        taxasCustom: params.taxasCustom,
-        customCommissionAmount: item.commissionAmount,
-        customPct: item.commissionPct,
-        notes: item.notes,
-      });
-    }
-
-    return { ok: true };
-  } catch (err) {
+    const json = await postComissaoRoute('/api/admin/comissoes/sincronizar', {
+      agendamentoId: params.appointmentId,
+    });
+    return { ok: true, previa: Boolean(json.previa), comissoes: json.comissoes ?? [] };
+  } catch (err: any) {
     logSupabaseError('[sincronizarComissoesDoAgendamento]', err);
-    return { ok: false };
+    return { ok: false, error: err?.message || 'Erro ao sincronizar comissões' };
   }
 }
 
-/** 
- * Cria comissões rateadas para procedimentos compartilhados (Profissional Titular + Auxiliares).
- * Aplica a regra:
- * 1. Produto (Fundo Reserva por gramas) é reservado
- * 2. Comissão calculada pela porcentagem da regra do serviço
- * 3. Se houver mais de um profissional, reparte a comissão entre todos que fizeram o atendimento
- * 4. O saldo restante constitui o faturamento líquido do Salão
+/**
+ * Comissão de venda avulsa de produto no balcão (estoque), calculada e
+ * gravada no servidor. vendaRef é a chave de idempotência da venda: gerar
+ * uma vez ao abrir a venda e reutilizar em retry para não duplicar.
+ * O pct vem do cadastro do profissional (product_commission_pct) ou do
+ * padrão de 10% — nunca retorna ok sem criar quando houve venda.
+ */
+export async function criarComissaoBalcao(params: {
+  vendaRef: string;
+  professionalId: string;
+  totalAmount: number;
+  paymentMethod: FormaPagamento;
+  installments?: number;
+  itensResumo?: string;
+  clienteNome?: string;
+  observacoes?: string;
+}): Promise<{ ok: boolean; commissionId?: string; commissionPct?: number; totalComissao?: number; error?: string }> {
+  try {
+    const json = await postComissaoRoute('/api/admin/comissoes/balcao', { ...params });
+    return {
+      ok: true,
+      commissionId: json.commissionId,
+      commissionPct: json.commissionPct,
+      totalComissao: json.totalComissao,
+    };
+  } catch (err: any) {
+    logSupabaseError('[criarComissaoBalcao]', err);
+    return { ok: false, error: err?.message || 'Erro ao registrar comissão de balcão' };
+  }
+}
+
+/**
+ * Compatibilidade: antes calculava e inseria a comissão no navegador.
+ * Agora delega ao servidor — agendamento real vai para a sincronização
+ * (prévia no pré-fechamento, gravação após confirmação da gestão) e venda
+ * avulsa (serviceId vazio ou appointmentId 'venda-balcao-*') vai para a
+ * rota de balcão. Valores/pcts passados pelo cliente são ignorados.
+ */
+export async function criarComissao(params: {
+  appointmentId: string;
+  professionalId: string;
+  serviceId: string;
+  totalAmount: number;
+  paymentMethod: FormaPagamento;
+  installments: number;
+  appointmentDate: string;
+  taxasCustom?: PaymentFee[];
+  descontarTaxaMaquininha?: boolean;
+  customCommissionAmount?: number;
+  customPct?: number;
+  notes?: string;
+}): Promise<{ ok: boolean; commissionId?: string; error?: string }> {
+  const isBalcao = !params.serviceId || params.appointmentId.startsWith('venda-balcao-');
+  if (isBalcao) {
+    const vendaRef = params.appointmentId.startsWith('venda-balcao-')
+      ? params.appointmentId.replace('venda-balcao-', 'balcao-')
+      : `balcao-${params.appointmentId}`;
+    return criarComissaoBalcao({
+      vendaRef,
+      professionalId: params.professionalId,
+      totalAmount: params.totalAmount,
+      paymentMethod: params.paymentMethod,
+      installments: params.installments,
+      observacoes: params.notes,
+    });
+  }
+  const res = await sincronizarComissoesDoAgendamento({ appointmentId: params.appointmentId });
+  if (!res.ok) return { ok: false, error: res.error };
+  const item = (res.comissoes ?? []).find(c => c.professionalId === params.professionalId);
+  return { ok: true, commissionId: item?.commissionId };
+}
+
+/**
+ * Compatibilidade: atendimento compartilhado (titular + auxiliares) é
+ * resolvido pelo servidor na sincronização do agendamento (split em partes
+ * iguais sobre serviço − insumos, fórmula da gestão).
  */
 export async function criarComissoesAtendimentoCompartilhado(params: {
   appointmentId: string;
   primaryProfessionalId: string;
   assistantIds?: string[];
   serviceId: string;
-  totalAmount: number; // Valor cobrado da cliente (ex: R$ 200)
-  productCost?: number; // Custo de produtos por grama (ex: R$ 20)
+  totalAmount: number;
+  productCost?: number;
   paymentMethod: FormaPagamento;
   installments: number;
   appointmentDate: string;
   taxasCustom?: PaymentFee[];
   descontarTaxaMaquininha?: boolean;
-  splitPercentages?: Record<string, number>; // Divisão customizada % (opcional)
+  splitPercentages?: Record<string, number>;
 }): Promise<{ ok: boolean; error?: string }> {
-  const assistants = (params.assistantIds || []).filter(id => id && id !== params.primaryProfessionalId);
-  const allProfs = [params.primaryProfessionalId, ...assistants];
-  const count = allProfs.length;
-
-  // Se só houver o profissional titular e sem auxiliares, fluxo padrão direto
-  if (count <= 1) {
-    return criarComissao({
-      appointmentId: params.appointmentId,
-      professionalId: params.primaryProfessionalId,
-      serviceId: params.serviceId,
-      totalAmount: params.totalAmount,
-      paymentMethod: params.paymentMethod,
-      installments: params.installments,
-      appointmentDate: params.appointmentDate,
-      taxasCustom: params.taxasCustom,
-      descontarTaxaMaquininha: params.descontarTaxaMaquininha,
-    });
-  }
-
-  // 1. Obter a % de comissão base do serviço para o titular
-  const pctBase = await getComissaoPct(params.primaryProfessionalId, params.serviceId);
-  if (pctBase === 0) return { ok: true };
-
-  // 2. Base de cálculo do procedimento descontando o Fundo Reserva de Produtos
-  const productCost = params.productCost || 0;
-  const baseLiquidaProdutos = Math.max(0, params.totalAmount - productCost);
-
-  let numParcelas = params.paymentMethod === 'CREDITO' ? Math.max(1, params.installments) : 1;
-  let taxas = params.taxasCustom;
-  let descontar = params.descontarTaxaMaquininha;
-
-  if (!taxas || descontar === undefined) {
-    try {
-      const configData = await fetchTaxasPagamento();
-      if (!taxas) taxas = configData.taxas;
-      if (descontar === undefined) descontar = configData.config.descontarTaxaComissao;
-    } catch {
-      descontar = true;
-    }
-  }
-
-  const taxaCalc = calcularTaxaMaquininha(params.paymentMethod, numParcelas, params.totalAmount, taxas);
-  const baseCalculoComissao = descontar 
-    ? Math.max(0, taxaCalc.valorLiquido - productCost) 
-    : baseLiquidaProdutos;
-
-  // Comissão total a ser repartida entre a equipe do procedimento
-  const comissaoTotalEquipe = Number((baseCalculoComissao * pctBase / 100).toFixed(2));
-  if (comissaoTotalEquipe <= 0) return { ok: true };
-
-  // 3. Gerar comissão individual para cada participante
-  for (let i = 0; i < allProfs.length; i++) {
-    const profId = allProfs[i];
-    const isTitular = profId === params.primaryProfessionalId;
-
-    // Percentual de divisão da comissão (default: partes iguais)
-    let sharePct = 100 / count;
-    if (params.splitPercentages && params.splitPercentages[profId] != null) {
-      sharePct = params.splitPercentages[profId];
-    }
-
-    const valorComissao = Number((comissaoTotalEquipe * (sharePct / 100)).toFixed(2));
-    if (valorComissao <= 0) continue;
-
-    const papel = isTitular ? 'Titular do Procedimento' : 'Auxiliar Co-participante';
-    const splitLabel = `${papel} (${sharePct.toFixed(0)}% da comissão dividida)`;
-
-    await criarComissao({
-      appointmentId: params.appointmentId,
-      professionalId: profId,
-      serviceId: params.serviceId,
-      totalAmount: params.totalAmount,
-      paymentMethod: params.paymentMethod,
-      installments: numParcelas,
-      appointmentDate: params.appointmentDate,
-      taxasCustom: taxas,
-      descontarTaxaMaquininha: descontar,
-      customCommissionAmount: valorComissao,
-      customPct: Number((pctBase * (sharePct / 100)).toFixed(2)),
-      notes: splitLabel,
-    });
-  }
-
-  return { ok: true };
+  const res = await sincronizarComissoesDoAgendamento({ appointmentId: params.appointmentId });
+  return { ok: res.ok, error: res.error };
 }
 
-/** Mock de comissões com regra de Cartão de Crédito (D+30) e pagamentos imediatos para testes e fallback */
-export function getMockComissoes(professionalId?: string): Comissao[] {
-  const agora = new Date();
-  const formatIso = (d: Date) => d.toISOString().split('T')[0];
-  const offsetDias = (dias: number) => {
-    const d = new Date(agora);
-    d.setDate(d.getDate() + dias);
-    return formatIso(d);
-  };
-
-  const MOCK_LIST: Comissao[] = [
-    // Agnaldo Gomes: Cartão de Crédito recente (D+30 - Aguardando)
-    {
-      id: 'mock-com-1',
-      appointment_id: 'app-mock-1',
-      professional_id: 'e47b1a20-8d3f-4e92-91bc-3a817452d901',
-      total_amount: 480.00,
-      commission_pct: 50.00,
-      total_commission: 240.00,
-      installments: 1,
-      payment_method: 'CREDITO',
-      status: 'PENDING',
-      created_at: `${offsetDias(-4)}T14:30:00Z`,
-      parcelas: [
-        {
-          id: 'mock-parc-1',
-          commission_id: 'mock-com-1',
-          installment_number: 1,
-          amount: 240.00,
-          due_date: offsetDias(26), // 30 dias após offsetDias(-4) -> em carência
-          status: 'PENDING',
-        }
-      ]
-    },
-    // Agnaldo Gomes: PIX nesta semana (Liberado Imediato)
-    {
-      id: 'mock-com-2',
-      appointment_id: 'app-mock-2',
-      professional_id: 'e47b1a20-8d3f-4e92-91bc-3a817452d901',
-      total_amount: 140.00,
-      commission_pct: 50.00,
-      total_commission: 70.00,
-      installments: 1,
-      payment_method: 'PIX',
-      status: 'PENDING',
-      created_at: `${offsetDias(-1)}T10:00:00Z`,
-      parcelas: [
-        {
-          id: 'mock-parc-2',
-          commission_id: 'mock-com-2',
-          installment_number: 1,
-          amount: 70.00,
-          due_date: offsetDias(-1), // Imediato
-          status: 'PENDING',
-        }
-      ]
-    },
-    // Agnaldo Gomes: Cartão de Crédito feito há 33 dias atrás -> LIBERADO nesta semana (D+30 cumprido)
-    {
-      id: 'mock-com-3',
-      appointment_id: 'app-mock-3',
-      professional_id: 'e47b1a20-8d3f-4e92-91bc-3a817452d901',
-      total_amount: 320.00,
-      commission_pct: 50.00,
-      total_commission: 160.00,
-      installments: 1,
-      payment_method: 'CREDITO',
-      status: 'PENDING',
-      created_at: `${offsetDias(-33)}T16:00:00Z`,
-      parcelas: [
-        {
-          id: 'mock-parc-3',
-          commission_id: 'mock-com-3',
-          installment_number: 1,
-          amount: 160.00,
-          due_date: offsetDias(-3), // Venceu há 3 dias (nesta semana)
-          status: 'PENDING',
-        }
-      ]
-    },
-    // Camila Silva (Unhas): PIX nesta semana (Liberado Imediato)
-    {
-      id: 'mock-com-4',
-      appointment_id: 'app-mock-4',
-      professional_id: 'b71a3c54-8e2d-4c91-95fe-4ba28574e303',
-      total_amount: 90.00,
-      commission_pct: 50.00,
-      total_commission: 45.00,
-      installments: 1,
-      payment_method: 'PIX',
-      status: 'PENDING',
-      created_at: `${offsetDias(-2)}T11:00:00Z`,
-      parcelas: [
-        {
-          id: 'mock-parc-4',
-          commission_id: 'mock-com-4',
-          installment_number: 1,
-          amount: 45.00,
-          due_date: offsetDias(-2),
-          status: 'PENDING',
-        }
-      ]
-    },
-    // Camila Silva (Unhas): Cartão de Crédito recente (D+30 - Aguardando)
-    {
-      id: 'mock-com-5',
-      appointment_id: 'app-mock-5',
-      professional_id: 'b71a3c54-8e2d-4c91-95fe-4ba28574e303',
-      total_amount: 130.00,
-      commission_pct: 50.00,
-      total_commission: 65.00,
-      installments: 1,
-      payment_method: 'CREDITO',
-      status: 'PENDING',
-      created_at: `${offsetDias(-3)}T15:00:00Z`,
-      parcelas: [
-        {
-          id: 'mock-parc-5',
-          commission_id: 'mock-com-5',
-          installment_number: 1,
-          amount: 65.00,
-          due_date: offsetDias(27), // Carência D+30
-          status: 'PENDING',
-        }
-      ]
-    },
-    // Camila Silva (Unhas): Cartão de Crédito feito há 31 dias atrás -> LIBERADO nesta semana (D+30 cumprido)
-    {
-      id: 'mock-com-6',
-      appointment_id: 'app-mock-6',
-      professional_id: 'b71a3c54-8e2d-4c91-95fe-4ba28574e303',
-      total_amount: 80.00,
-      commission_pct: 50.00,
-      total_commission: 40.00,
-      installments: 1,
-      payment_method: 'CREDITO',
-      status: 'PENDING',
-      created_at: `${offsetDias(-31)}T17:00:00Z`,
-      parcelas: [
-        {
-          id: 'mock-parc-6',
-          commission_id: 'mock-com-6',
-          installment_number: 1,
-          amount: 40.00,
-          due_date: offsetDias(-1), // Liberado ontem
-          status: 'PENDING',
-        }
-      ]
-    },
-    // Equipe Studio: Débito e Dinheiro nesta semana (Liberados)
-    {
-      id: 'mock-com-7',
-      appointment_id: 'app-mock-7',
-      professional_id: 'f82c4d31-9a5e-4b73-82cd-4b928563e012',
-      total_amount: 140.00,
-      commission_pct: 40.00,
-      total_commission: 56.00,
-      installments: 1,
-      payment_method: 'DEBITO',
-      status: 'PENDING',
-      created_at: `${offsetDias(-2)}T09:30:00Z`,
-      parcelas: [
-        {
-          id: 'mock-parc-7',
-          commission_id: 'mock-com-7',
-          installment_number: 1,
-          amount: 56.00,
-          due_date: offsetDias(-2),
-          status: 'PENDING',
-        }
-      ]
-    },
-    {
-      id: 'mock-com-8',
-      appointment_id: 'app-mock-8',
-      professional_id: 'f82c4d31-9a5e-4b73-82cd-4b928563e012',
-      total_amount: 50.00,
-      commission_pct: 40.00,
-      total_commission: 20.00,
-      installments: 1,
-      payment_method: 'DINHEIRO',
-      status: 'PAID',
-      created_at: `${offsetDias(-5)}T13:00:00Z`,
-      parcelas: [
-        {
-          id: 'mock-parc-8',
-          commission_id: 'mock-com-8',
-          installment_number: 1,
-          amount: 20.00,
-          due_date: offsetDias(-5),
-          paid_at: `${offsetDias(-5)}T18:00:00Z`,
-          status: 'PAID',
-        }
-      ]
-    }
-  ];
-
-  if (professionalId) {
-    return MOCK_LIST.filter(c => c.professional_id === professionalId);
-  }
-  return MOCK_LIST;
-}
-
-/** Busca comissões com parcelas (todas ou por profissional) */
+/**
+ * Busca comissões com parcelas (todas ou por profissional).
+ * Erro de leitura LANÇA: antes retornava comissões fictícias (mock) que
+ * apareciam na tela "A Pagar" como se fossem reais.
+ */
 export async function fetchComissoes(professionalId?: string): Promise<Comissao[]> {
-  try {
-    let q = supabase.from(TBL_COM.commissions).select('*').order('created_at', { ascending: false });
-    if (professionalId) q = q.eq('professional_id', professionalId);
-    const { data, error } = await q;
-    if (error) {
-      logSupabaseError('[fetchComissoes]', error);
-      return getMockComissoes(professionalId);
-    }
-    if (!data || data.length === 0) {
-      return [];
-    }
-    const comissoes = (data ?? [])
-      .map(mapComissao)
-      .filter((c: Comissao) => !professionalId || c.professional_id === professionalId);
-
-    // Carrega parcelas de todas de uma vez
-    if (comissoes.length > 0) {
-      const ids = comissoes.map((c: any) => c.id);
-      const { data: parcData } = await supabase.from(TBL_COM.installments).select('*').in('commission_id', ids).order('installment_number');
-      const parcMap = new Map<string, ParcelaComissao[]>();
-      (parcData ?? []).forEach((r: any) => {
-        const p = mapParcela(r);
-        if (!parcMap.has(p.commission_id)) parcMap.set(p.commission_id, []);
-        parcMap.get(p.commission_id)!.push(p);
-      });
-      comissoes.forEach((c: any) => { c.parcelas = parcMap.get(c.id) ?? []; });
-    }
-    return comissoes;
-  } catch {
-    return getMockComissoes(professionalId);
+  let q = supabase.from(TBL_COM.commissions).select('*').order('created_at', { ascending: false });
+  if (professionalId) q = q.eq('professional_id', professionalId);
+  const { data, error } = await q;
+  if (error) {
+    logSupabaseError('[fetchComissoes]', error);
+    throw new Error(`Não foi possível carregar as comissões: ${error.message}`);
   }
+  const comissoes = (data ?? []).map(mapComissao);
+  if (comissoes.length > 0) {
+    const ids = comissoes.map((c: Comissao) => c.id);
+    const { data: parcData, error: parcError } = await supabase
+      .from(TBL_COM.installments)
+      .select('*')
+      .in('commission_id', ids)
+      .order('installment_number');
+    if (parcError) {
+      logSupabaseError('[fetchComissoes parcelas]', parcError);
+      throw new Error(`Não foi possível carregar as parcelas de comissão: ${parcError.message}`);
+    }
+    const parcMap = new Map<string, ParcelaComissao[]>();
+    (parcData ?? []).forEach((r: any) => {
+      const parcela = mapParcela(r);
+      if (!parcMap.has(parcela.commission_id)) parcMap.set(parcela.commission_id, []);
+      parcMap.get(parcela.commission_id)!.push(parcela);
+    });
+    comissoes.forEach((c: Comissao) => { c.parcelas = parcMap.get(c.id) ?? []; });
+  }
+  return comissoes;
 }
 
-/** Busca todas as parcelas pendentes (para o painel "A Pagar") */
+/**
+ * Busca todas as parcelas pendentes (para o painel "A Pagar").
+ * Erro de leitura LANÇA (sem parcelas fictícias de mock).
+ */
 export async function fetchParcelasPendentes(professionalId?: string): Promise<(ParcelaComissao & { professional_id: string; professional_name?: string; payment_method?: FormaPagamento; total_amount?: number; commission_pct?: number })[]> {
-  try {
-    let q = supabase
-      .from(TBL_COM.installments)
-      .select('*, salon_commissions(professional_id, payment_method, total_amount, commission_pct)')
-      .eq('status', 'PENDING')
-      .order('due_date');
-    const { data, error } = await q;
-    if (error) {
-      logSupabaseError('[fetchParcelasPendentes]', error);
-      const mockComs = getMockComissoes(professionalId);
-      return mockComs
-        .flatMap(c => (c.parcelas ?? []).map(p => ({
-          ...p,
-          professional_id: c.professional_id,
-          payment_method: c.payment_method,
-          total_amount: c.total_amount,
-          commission_pct: c.commission_pct,
-        })))
-        .filter(p => p.status === 'PENDING')
-        .filter(p => !professionalId || p.professional_id === professionalId);
-    }
-    if (!data || data.length === 0) {
-      return [];
-    }
-    return (data ?? [])
-      .map((r: any) => ({
-        ...mapParcela(r),
-        professional_id: r.salon_commissions?.professional_id ?? '',
-        payment_method: (r.salon_commissions?.payment_method ?? 'DINHEIRO') as FormaPagamento,
-        total_amount: Number(r.salon_commissions?.total_amount ?? 0),
-        commission_pct: Number(r.salon_commissions?.commission_pct ?? 0),
-      }))
-      .filter((p: any) => !professionalId || p.professional_id === professionalId);
-  } catch {
-    const mockComs = getMockComissoes(professionalId);
-    return mockComs
-      .flatMap(c => (c.parcelas ?? []).map(p => ({
-        ...p,
-        professional_id: c.professional_id,
-        payment_method: c.payment_method,
-        total_amount: c.total_amount,
-        commission_pct: c.commission_pct,
-      })))
-      .filter(p => p.status === 'PENDING')
-      .filter(p => !professionalId || p.professional_id === professionalId);
+  const { data, error } = await supabase
+    .from(TBL_COM.installments)
+    .select('*, salon_commissions(professional_id, payment_method, total_amount, commission_pct)')
+    .eq('status', 'PENDING')
+    .order('due_date');
+  if (error) {
+    logSupabaseError('[fetchParcelasPendentes]', error);
+    throw new Error(`Não foi possível carregar as parcelas pendentes: ${error.message}`);
   }
+  return (data ?? [])
+    .map((r: any) => ({
+      ...mapParcela(r),
+      professional_id: r.salon_commissions?.professional_id ?? '',
+      payment_method: (r.salon_commissions?.payment_method ?? 'DINHEIRO') as FormaPagamento,
+      total_amount: Number(r.salon_commissions?.total_amount ?? 0),
+      commission_pct: Number(r.salon_commissions?.commission_pct ?? 0),
+    }))
+    .filter((parcela: any) => !professionalId || parcela.professional_id === professionalId);
 }
 
 /** Marca parcela como paga */
@@ -2716,38 +2269,52 @@ export async function pagarLoteParcelas(parcelaIds: string[]): Promise<{ ok: boo
   }
 }
 
-/** Busca vales/saques (comissões sem appointment_id, ou seja, não vinculadas a atendimento) */
+/**
+ * Busca vales/saques: comissões negativas sem agendamento. O filtro por
+ * valor negativo separa o vale da comissão de balcão (positiva, também sem
+ * agendamento, identificada por external_ref). Erro de leitura LANÇA.
+ */
 export async function fetchValesSaque(professionalId?: string): Promise<Comissao[]> {
-  try {
-    let q = supabase.from(TBL_COM.commissions).select('*').is('appointment_id', null).order('created_at', { ascending: false });
-    if (professionalId) q = q.eq('professional_id', professionalId);
-    const { data, error } = await q;
-    if (error) {
-      logSupabaseError('[fetchValesSaque]', error);
-      return [];
-    }
-    if (!data || data.length === 0) return [];
-    const comissoes = (data ?? [])
-      .map(mapComissao)
-      .filter((c: Comissao) => !professionalId || c.professional_id === professionalId);
-    if (comissoes.length > 0) {
-      const ids = comissoes.map((c: any) => c.id);
-      const { data: parcData } = await supabase.from(TBL_COM.installments).select('*').in('commission_id', ids).order('installment_number');
-      const parcMap = new Map<string, ParcelaComissao[]>();
-      (parcData ?? []).forEach((r: any) => {
-        const p = mapParcela(r);
-        if (!parcMap.has(p.commission_id)) parcMap.set(p.commission_id, []);
-        parcMap.get(p.commission_id)!.push(p);
-      });
-      comissoes.forEach((c: any) => { c.parcelas = parcMap.get(c.id) ?? []; });
-    }
-    return comissoes;
-  } catch {
-    return [];
+  let q = supabase
+    .from(TBL_COM.commissions)
+    .select('*')
+    .is('appointment_id', null)
+    .lt('total_commission', 0)
+    .order('created_at', { ascending: false });
+  if (professionalId) q = q.eq('professional_id', professionalId);
+  const { data, error } = await q;
+  if (error) {
+    logSupabaseError('[fetchValesSaque]', error);
+    throw new Error(`Não foi possível carregar os vales/saques: ${error.message}`);
   }
+  const comissoes = (data ?? []).map(mapComissao);
+  if (comissoes.length > 0) {
+    const ids = comissoes.map((c: Comissao) => c.id);
+    const { data: parcData, error: parcError } = await supabase
+      .from(TBL_COM.installments)
+      .select('*')
+      .in('commission_id', ids)
+      .order('installment_number');
+    if (parcError) {
+      logSupabaseError('[fetchValesSaque parcelas]', parcError);
+      throw new Error(`Não foi possível carregar as parcelas dos vales: ${parcError.message}`);
+    }
+    const parcMap = new Map<string, ParcelaComissao[]>();
+    (parcData ?? []).forEach((r: any) => {
+      const parcela = mapParcela(r);
+      if (!parcMap.has(parcela.commission_id)) parcMap.set(parcela.commission_id, []);
+      parcMap.get(parcela.commission_id)!.push(parcela);
+    });
+    comissoes.forEach((c: Comissao) => { c.parcelas = parcMap.get(c.id) ?? []; });
+  }
+  return comissoes;
 }
 
-/** Registra um vale/saque: comissão com valor negativo que abate do saldo do profissional */
+/**
+ * Registra um vale/saque: comissão negativa que abate do saldo do
+ * profissional. Gravado no servidor (rota de balcão, tipo 'vale', exige
+ * comissoes=write) — nenhum insert direto pelo client.
+ */
 export async function salvarValeSaque(params: {
   professionalId: string;
   valor: number;
@@ -2755,46 +2322,17 @@ export async function salvarValeSaque(params: {
   paymentMethod?: FormaPagamento;
 }): Promise<{ ok: boolean; error?: string }> {
   try {
-    const valorAbs = Math.abs(Number(params.valor));
-    const valorNeg = -valorAbs;
-    const metodo = params.paymentMethod || 'DINHEIRO';
-    const dueDate = new Date().toISOString().split('T')[0];
-    const notes = params.observacoes ? `VALE/SAQUE: ${params.observacoes}` : 'VALE/SAQUE';
-
-    const { data: com, error: comErr } = await supabase.from(TBL_COM.commissions).insert({
-      appointment_id: null,
-      professional_id: params.professionalId,
-      total_amount: 0,
-      commission_pct: 0,
-      total_commission: valorNeg,
-      installments: 1,
-      payment_method: metodo,
-      status: 'PENDING',
-    }).select('id').single();
-
-    if (comErr || !com?.id) {
-      logSupabaseError('[salvarValeSaque insert]', comErr);
-      return { ok: false, error: comErr?.message };
-    }
-
-    const { error: parcErr } = await supabase.from(TBL_COM.installments).insert({
-      commission_id: com.id,
-      installment_number: 1,
-      amount: valorNeg,
-      due_date: dueDate,
-      status: 'PENDING',
-      notes: notes,
+    await postComissaoRoute('/api/admin/comissoes/balcao', {
+      tipo: 'vale',
+      professionalId: params.professionalId,
+      valor: params.valor,
+      observacoes: params.observacoes,
+      paymentMethod: params.paymentMethod || 'DINHEIRO',
     });
-
-    if (parcErr) {
-      logSupabaseError('[salvarValeSaque parcela]', parcErr);
-      await supabase.from(TBL_COM.commissions).delete().eq('id', com.id);
-      return { ok: false, error: parcErr.message };
-    }
-
     return { ok: true };
   } catch (err: any) {
-    return { ok: false, error: err.message };
+    logSupabaseError('[salvarValeSaque]', err);
+    return { ok: false, error: err?.message || 'Erro ao registrar vale/saque' };
   }
 }
 

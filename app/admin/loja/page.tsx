@@ -6,7 +6,7 @@ import { CardGlass } from '@/components/CardGlass';
 import { ShoppingCart, CheckCircle2, Lock, Eye, EyeOff } from 'lucide-react';
 import { ProductSearchSelect } from '@/components/ProductSearchSelect';
 import { supabase } from '@/lib/supabase';
-import { fetchProfissionais, fetchEstoque, registrarMovimentacao, validarSenhaProfissional } from '@/lib/supabase-queries';
+import { fetchProfissionais, fetchEstoque, registrarMovimentacao, validarSenhaProfissional, criarComissaoBalcao } from '@/lib/supabase-queries';
 import type { Profissional, ProdutoEstoque } from '@/lib/gestao-types';
 
 export default function LojaPage() {
@@ -61,8 +61,8 @@ export default function LojaPage() {
     if (!selectedProfissional || !selectedProduto || quantidade < 1) return;
 
     const prof = profissionais.find(p => p.id === selectedProfissional);
-    if (!validarSenhaProfissional(prof, pinProfissional)) {
-      alert('Senha incorreta para o profissional selecionado. (Padrão inicial: 1234)');
+    if (!(await validarSenhaProfissional(prof, pinProfissional))) {
+      alert('PIN incorreto para o profissional selecionado. Se ainda estiver no PIN padrão antigo, peça à gestão para definir um PIN individual.');
       return;
     }
 
@@ -74,22 +74,18 @@ export default function LojaPage() {
         createdBy: prof?.nome || 'Profissional',
       });
 
-      // 2. Registra comissão do produto (usando insert direto, já que criarComissao requer appointment_id)
-      const { error: comErr } = await supabase.from('commissions').insert({
-        professional_id: selectedProfissional,
-        product_id: selectedProduto,
-        total_amount: total,
-        commission_pct: commissionPct,
-        total_commission: valorComissao,
-        installments: 1,
-        payment_method: paymentMethod,
-        status: 'PENDING'
+      // 2. Comissão do produto calculada e gravada no servidor
+      // (rota de balcão idempotente; pct do cadastro ou padrão 10%).
+      const comissao = await criarComissaoBalcao({
+        vendaRef: crypto.randomUUID(),
+        professionalId: selectedProfissional,
+        totalAmount: total,
+        paymentMethod: paymentMethod as any,
+        itensResumo: produtoAtual?.name ? `${quantidade}x ${produtoAtual.name}` : undefined,
+        observacoes: 'Venda balcão (Loja)',
       });
-
-      if (comErr) {
-        // Se falhar porque appointment_id é obrigatório, tentamos com um dummy ou omitindo
-        console.error('Erro ao registrar comissão:', comErr);
-        // O banco pode exigir appointment_id = null ou pode falhar se não for nulo.
+      if (!comissao.ok) {
+        alert(`Venda registrada e estoque baixado, mas a comissão NÃO foi gerada: ${comissao.error || 'erro desconhecido'}. Avise a gestão.`);
       }
 
       setSuccess(true);
@@ -154,7 +150,7 @@ export default function LojaPage() {
                     <div className="relative">
                       <input
                         type={mostrarPin ? 'text' : 'password'}
-                        placeholder="Digite o PIN de 4 dígitos (padrão: 1234)"
+                        placeholder="Digite o PIN do profissional"
                         required
                         value={pinProfissional}
                         onChange={e => setPinProfissional(e.target.value)}

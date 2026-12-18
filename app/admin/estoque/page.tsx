@@ -19,7 +19,7 @@ import { ViewToggle } from '@/components/ViewToggle';
 import { ProductSearchSelect } from '@/components/ProductSearchSelect';
 import {
   fetchEstoque, salvarProdutoEstoque, registrarMovimentacao,
-  fetchMovimentacoes, fetchClientes, fetchProfissionais, criarComissao,
+  fetchMovimentacoes, fetchClientes, fetchProfissionais, criarComissaoBalcao,
   fetchTaxasPagamento, calcularTaxaMaquininha, validarSenhaProfissional
 } from '@/lib/supabase-queries';
 import type { ProdutoEstoque, MovimentacaoEstoque, UnidadeEstoque, Cliente, Profissional, FormaPagamento, PaymentFee } from '@/lib/gestao-types';
@@ -124,6 +124,10 @@ export default function EstoquePage() {
   const [vendaParcelas, setVendaParcelas] = useState<number>(1);
   const [vendaObs, setVendaObs] = useState<string>('');
   const [vendaSalvando, setVendaSalvando] = useState<boolean>(false);
+  // Chave de idempotência da venda de balcão: gerada ao abrir a venda e
+  // reutilizada em retry, para a comissão não duplicar nem a baixa repetir.
+  const vendaRefComissao = useRef<string>('');
+  const vendaBaixaRegistradaRef = useRef<boolean>(false);
 
   // Filtros da Aba de Movimentações (Logs de Entrada e Baixa)
   const [filtroMovTipo, setFiltroMovTipo] = useState<string>('todos');
@@ -153,6 +157,10 @@ export default function EstoquePage() {
 
   // Ações de Venda de Produto no Salão com Múltiplos Itens e Desconto Sincronizado
   const abrirVenda = (p?: ProdutoEstoque) => {
+    vendaRefComissao.current = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `venda-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    vendaBaixaRegistradaRef.current = false;
     setAddProdSelectId('');
     setAddProdQty('1');
     setAddProdPrecoUnit('');
@@ -328,8 +336,8 @@ export default function EstoquePage() {
     }
 
     const profVendedor = profissionais.find(p => p.id === vendaProfissionalId);
-    if (!validarSenhaProfissional(profVendedor, vendaSenha)) {
-      return alert('Senha incorreta para o profissional vendedor selecionado. (Padrão inicial: 1234)');
+    if (!(await validarSenhaProfissional(profVendedor, vendaSenha))) {
+      return alert('Senha incorreta para o profissional vendedor selecionado. Se ele ainda não tem PIN individual definido, peça à gestão para definir em Profissionais.');
     }
 
     const semEstoque = vendaItens.filter(it => it.stock_qty < it.qty);
@@ -354,29 +362,41 @@ export default function EstoquePage() {
       const resumoItens = vendaItens.map(it => `${it.qty}x ${it.name}`).join(', ');
       const obsTxt = `Venda Salão (${vendaItens.length} itens): ${resumoItens} | Cliente: ${cliNome}${profNome ? ` (Vendedor: ${profNome})` : ''} | Pag: ${vendaPagamento}${descTxt}${vendaObs ? ` | Obs: ${vendaObs}` : ''}`;
 
-      // 1. Registrar saída por venda no estoque (OUT_SALE) para cada produto com log do profissional
-      for (const item of vendaItens) {
-        await registrarMovimentacao(item.inventory_id, 'OUT_SALE', item.qty, {
-          notes: obsTxt,
-          unitCost: item.cost_price,
-          createdBy: profNome || 'Profissional',
-        });
+      // 1. Registrar saída por venda no estoque (OUT_SALE) para cada produto
+      // com log do profissional. Em retry após falha só da comissão, a
+      // baixa não repete (vendaBaixaRegistradaRef).
+      if (!vendaBaixaRegistradaRef.current) {
+        for (const item of vendaItens) {
+          await registrarMovimentacao(item.inventory_id, 'OUT_SALE', item.qty, {
+            notes: obsTxt,
+            unitCost: item.cost_price,
+            createdBy: profNome || 'Profissional',
+          });
+        }
+        vendaBaixaRegistradaRef.current = true;
       }
 
-      // 2. Se houver profissional vendedor, registrar comissão com valor líquido pós-desconto e taxa de máquina
-      if (vendaProfissionalId) {
-        const hojeIso = new Date().toISOString().split('T')[0];
-        await criarComissao({
-          appointmentId: `venda-balcao-${Date.now()}`,
-          professionalId: vendaProfissionalId,
-          serviceId: '',
-          totalAmount: totalFinalVenda,
-          paymentMethod: vendaPagamento,
-          installments: vendaPagamento === 'CREDITO' ? vendaParcelas : 1,
-          appointmentDate: hojeIso,
-          taxasCustom: taxasPagamento,
-        });
+      // 2. Comissão do vendedor calculada e gravada no servidor sobre o
+      // total pós-desconto (pct do cadastro ou padrão 10%). Antes o pct
+      // zerado retornava ok sem criar e a comissão de balcão nunca nascia.
+      const comissaoBalcao = await criarComissaoBalcao({
+        vendaRef: vendaRefComissao.current,
+        professionalId: vendaProfissionalId,
+        totalAmount: totalFinalVenda,
+        paymentMethod: vendaPagamento,
+        installments: vendaPagamento === 'CREDITO' ? vendaParcelas : 1,
+        itensResumo: resumoItens,
+        clienteNome: cliNome,
+        observacoes: vendaObs || undefined,
+      });
+      if (!comissaoBalcao.ok) {
+        alert(
+          `Venda registrada no estoque, mas a comissão do vendedor NÃO foi gerada.\nMotivo: ${comissaoBalcao.error || 'erro desconhecido'}\n\n` +
+          'Clique em registrar novamente para tentar só a comissão (a baixa de estoque não será duplicada).'
+        );
+        return;
       }
+      vendaBaixaRegistradaRef.current = false;
 
       await carregarDados();
       setShowVenda(false);
@@ -390,6 +410,7 @@ export default function EstoquePage() {
         (valorDescVenda > 0 ? `\nDesconto: -${fmt(valorDescVenda)} (${vendaDescPct || '0'}%)` : '') +
         `\nTotal Cobrado do Cliente: ${fmt(totalFinalVenda)}` +
         (taxaMaqVenda.valorTaxa > 0 ? `\nTaxa Maquininha (${taxaMaqVenda.regraNome || vendaPagamento}): -${fmt(taxaMaqVenda.valorTaxa)} (${taxaMaqVenda.feePercentage}%)\nRecebimento Líquido Salão: ${fmt(taxaMaqVenda.valorLiquido)} (Previsão: ${taxaMaqVenda.daysToReceive === 0 ? 'D+0' : `D+${taxaMaqVenda.daysToReceive}`})` : '') +
+        `\nComissão do vendedor (${comissaoBalcao.commissionPct ?? 10}%): ${fmt(comissaoBalcao.totalComissao ?? 0)}` +
         `\n\nEstoque atualizado e auditado no log.`
       );
     } catch (err: any) {
@@ -417,8 +438,8 @@ export default function EstoquePage() {
       return alert('Selecione o profissional responsável pela entrada de estoque.');
     }
     const prof = profissionais.find(p => p.id === entradaProfId);
-    if (!validarSenhaProfissional(prof, entradaSenha)) {
-      return alert('Senha incorreta para o profissional selecionado. (Padrão inicial: 1234)');
+    if (!(await validarSenhaProfissional(prof, entradaSenha))) {
+      return alert('Senha incorreta para o profissional selecionado. Se ele ainda não tem PIN individual definido, peça à gestão para definir em Profissionais.');
     }
 
     setEntradaSalvando(true);
@@ -468,8 +489,8 @@ export default function EstoquePage() {
       return alert('Selecione o profissional responsável por dar baixa no produto.');
     }
     const prof = profissionais.find(p => p.id === baixaProfId);
-    if (!validarSenhaProfissional(prof, baixaSenha)) {
-      return alert('Senha incorreta para o profissional selecionado. (Padrão inicial: 1234)');
+    if (!(await validarSenhaProfissional(prof, baixaSenha))) {
+      return alert('Senha incorreta para o profissional selecionado. Se ele ainda não tem PIN individual definido, peça à gestão para definir em Profissionais.');
     }
 
     const qtd = Number(baixaQty);
@@ -1267,7 +1288,7 @@ export default function EstoquePage() {
                     type={mostrarSenhaEntrada ? 'text' : 'password'}
                     value={entradaSenha}
                     onChange={e => setEntradaSenha(e.target.value)}
-                    placeholder="Digite o PIN do profissional (padrão: 1234)"
+                    placeholder="Digite o PIN individual do profissional"
                     className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-2.5 pr-9 text-xs font-mono focus:outline-none focus:border-gold"
                   />
                   <button
@@ -1411,7 +1432,7 @@ export default function EstoquePage() {
                     type={mostrarSenhaBaixa ? 'text' : 'password'}
                     value={baixaSenha}
                     onChange={e => setBaixaSenha(e.target.value)}
-                    placeholder="Digite o PIN do profissional (padrão: 1234)"
+                    placeholder="Digite o PIN individual do profissional"
                     className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-2.5 pr-9 text-xs font-mono focus:outline-none focus:border-gold"
                   />
                   <button
@@ -1761,7 +1782,7 @@ export default function EstoquePage() {
                       <div className="relative">
                         <input
                           type={mostrarSenhaVenda ? 'text' : 'password'}
-                          placeholder="Digite o PIN do vendedor (padrão: 1234)"
+                          placeholder="Digite o PIN individual do vendedor"
                           value={vendaSenha}
                           onChange={(e) => setVendaSenha(e.target.value)}
                           className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg py-1.5 pl-2.5 pr-8 text-xs font-mono focus:outline-none focus:border-gold"

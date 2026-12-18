@@ -1,68 +1,48 @@
 import { NextResponse } from 'next/server';
-import { requireStudioAuth } from '@/lib/api-auth';
+import { requireModulePermission } from '@/lib/api-auth';
 import { supabaseAdmin } from '@/lib/supabase-admin';
-
-async function checkEditPermission(auth: any): Promise<boolean> {
-  const role = auth.user!.role;
-  // Admins têm acesso total
-  if (role === 'STUDIO_ADMIN' || role === 'ADMIN' || role === 'studio_admin') return true;
-  
-  // Secretaria: verifica as permissões específicas granulares no JSONB "permissions"
-  if (role === 'STUDIO_SECRETARIA') {
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('permissions')
-      .eq('id', auth.user!.id)
-      .single();
-      
-    if (profile?.permissions?.profissionais === 'Edição') {
-      return true;
-    }
-  }
-  
-  return false;
-}
+import { hashStockPin, validarNovoPin } from '@/lib/stock-pin';
 
 /**
- * Quem recebe o PIN de estoque (stock_pin) de TODOS os profissionais
- * (auditoria fase 3). A validação do PIN digitado é feita no cliente
- * (validarSenhaProfissional, telas de estoque/loja), então quem opera
- * essas telas precisa do PIN no navegador:
- * - ADMIN / studio_admin: gerenciam profissionais e o estoque.
- * - studio_secretaria: opera caixa/loja e valida o PIN do profissional.
- * - Quem tem permissão de escrita em estoque, loja_produtos ou
- *   profissionais (este último edita o PIN no formulário — sem recebê-lo,
- *   salvar resetaria o PIN para o padrão).
- * Os demais (profissional/auxiliar) recebem só o próprio PIN, nunca o
- * dos colegas.
+ * Permissões (auditoria fase 4): a matriz é requireModulePermission.
+ * O antigo checkEditPermission nunca casava ('STUDIO_SECRETARIA' e
+ * permissions='Edição' não existem: o papel normalizado é
+ * 'studio_secretaria' e o nível é 'write'/'read'/'none'), então
+ * secretária com Edição liberada era barrada e o resto passava pelo
+ * requireStudioAuth genérico. Agora:
+ * - GET: profissionais=read (secretária pela grade/default read;
+ *   profissional/auxiliar read — agenda/estoque precisam da lista).
+ * - POST/DELETE: profissionais=write (secretária só com Edição
+ *   explícita na grade; profissional/auxiliar fora).
+ *
+ * PIN de estoque (stock_pin) NUNCA sai nesta rota, para nenhum papel —
+ * nem gestão: a validação é no servidor (POST /api/admin/estoque/pin) e
+ * a definição é PUT na mesma rota, só gestão. A resposta traz só o
+ * booleano stock_pin_definido. No POST, stock_pin só é aceito de
+ * ADMIN/studio_admin e é gravado hasheado; de outro papel é ignorado
+ * (a tela não manda mais, e secretária editando o cadastro não pode
+ * trocar o PIN de ninguém nem apagar o atual).
  */
-function podeVerTodosOsPins(auth: any, profiles: any[] | null): boolean {
-  const role = auth.user?.role;
-  if (role === 'ADMIN' || role === 'studio_admin' || role === 'studio_secretaria') {
-    return true;
-  }
-  const meuProfile = (profiles || []).find((p: any) => p.id === auth.user?.id);
-  const perms = (meuProfile?.permissions || {}) as Record<string, unknown>;
-  const escrita = (v: unknown) => v === 'write' || v === 'Edição';
-  return escrita(perms.estoque) || escrita(perms.loja_produtos) || escrita(perms.profissionais);
-}
-
-/** Remove stock_pin (coluna e weekly_schedule._meta) de um profissional. */
 function removerPin(prof: any): any {
   const { stock_pin: _omitido, ...resto } = prof;
+  let definido = Boolean(_omitido);
   if (resto.weekly_schedule && typeof resto.weekly_schedule === 'object') {
     const sched = { ...resto.weekly_schedule };
     if (sched._meta && typeof sched._meta === 'object') {
       const { stock_pin: _metaOmitido, ...metaResto } = sched._meta;
+      if (_metaOmitido) definido = true;
       sched._meta = metaResto;
     }
     resto.weekly_schedule = sched;
   }
-  return resto;
+  return { ...resto, stock_pin_definido: definido };
 }
 
 export async function GET() {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('profissionais', 'read', {
+    profissional: 'read',
+    auxiliar: 'read',
+  });
   if (auth.error) return auth.error;
 
   try {
@@ -214,14 +194,8 @@ export async function GET() {
 
     enrichedProfs.sort((a: any, b: any) => String(a.name || '').localeCompare(String(b.name || '')));
 
-    // PIN de estoque só para quem usa (ver podeVerTodosOsPins); os
-    // demais recebem apenas o próprio PIN.
-    const verTodosOsPins = podeVerTodosOsPins(auth, profiles);
-    const resposta = verTodosOsPins
-      ? enrichedProfs
-      : enrichedProfs.map((prof: any) =>
-          prof.user_id && prof.user_id === auth.user!.id ? prof : removerPin(prof)
-        );
+    // PIN de estoque não sai para ninguém (ver cabeçalho); só o booleano.
+    const resposta = enrichedProfs.map((prof: any) => removerPin(prof));
 
     return NextResponse.json(resposta);
   } catch (err) {
@@ -234,13 +208,9 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('profissionais', 'write');
   if (auth.error) return auth.error;
-
-  const canEdit = await checkEditPermission(auth);
-  if (!canEdit) {
-    return NextResponse.json({ error: 'Permissão negada. O admin não liberou acesso de Edição para profissionais na sua conta.' }, { status: 403 });
-  }
+  const ehGestao = auth.user!.role === 'ADMIN' || auth.user!.role === 'studio_admin';
 
   try {
     const body = await req.json();
@@ -250,9 +220,40 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Nome do profissional é obrigatório.' }, { status: 400 });
     }
 
+    const isUUID = id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+
+    // Edição: preservar o _meta já gravado (PIN hasheado, período etc.).
+    // A tela manda só os dias da jornada; sem isto, salvar o cadastro
+    // apagava o PIN. stock_pin vindo dentro de jornada_semanal._meta é
+    // sempre descartado — PIN só pelo campo stock_pin (gestão, hasheado)
+    // ou pelo PUT /api/admin/estoque/pin.
+    let metaExistente: Record<string, any> = {};
+    if (isUUID) {
+      const { data: existente } = await supabaseAdmin
+        .from('salon_professionals')
+        .select('weekly_schedule')
+        .eq('id', id)
+        .maybeSingle();
+      metaExistente = { ...((existente?.weekly_schedule as any)?._meta || {}) };
+    }
     const sched = (jornada_semanal ? { ...jornada_semanal } : {}) as any;
-    if (stock_pin !== undefined) {
-      sched._meta = { ...sched._meta, stock_pin: stock_pin ? String(stock_pin).trim() : null };
+    const { stock_pin: _pinDoClient, ...metaDoClient } = (sched._meta || {}) as Record<string, any>;
+    sched._meta = { ...metaExistente, ...metaDoClient };
+
+    // Definir/trocar PIN: só gestão, sempre hasheado. De outro papel o
+    // campo é ignorado (não troca nem apaga o PIN atual).
+    let pinHash: string | null | undefined; // undefined = não mexer
+    if (ehGestao && stock_pin !== undefined) {
+      const pinStr = stock_pin ? String(stock_pin).trim() : '';
+      if (pinStr) {
+        const erroPin = validarNovoPin(pinStr);
+        if (erroPin) return NextResponse.json({ error: erroPin }, { status: 400 });
+        pinHash = hashStockPin(pinStr);
+      } else {
+        pinHash = null;
+      }
+      if (pinHash) sched._meta = { ...sched._meta, stock_pin: pinHash };
+      else delete sched._meta.stock_pin;
     }
     if (periodo_recebimento !== undefined) {
       sched._meta = { ...sched._meta, periodo_recebimento: periodo_recebimento || 'semanal' };
@@ -286,14 +287,16 @@ export async function POST(req: Request) {
     if (product_commission_pct !== undefined) {
       payload.product_commission_pct = Number(product_commission_pct) || 0;
     }
-    if (stock_pin !== undefined) {
-      payload.stock_pin = stock_pin ? String(stock_pin).trim() : null;
+    if (pinHash !== undefined) {
+      payload.stock_pin = pinHash;
+    } else if (!isUUID) {
+      // Criação sem PIN definido pela gestão: null explícito para não
+      // herdar o DEFAULT '1234' antigo da coluna.
+      payload.stock_pin = null;
     }
     if (periodo_recebimento !== undefined) {
       payload.commission_frequency = periodo_recebimento;
     }
-
-    const isUUID = id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
     if (isUUID) {
       // Usando supabaseAdmin pois a role de Secretaria não tem update no RLS
@@ -321,7 +324,7 @@ export async function POST(req: Request) {
         console.error('[api/profissionais] Erro ao atualizar profissional:', error.message);
         return NextResponse.json({ error: 'Erro ao atualizar profissional.' }, { status: 500 });
       }
-      return NextResponse.json({ success: true, profissional: data });
+      return NextResponse.json({ success: true, profissional: removerPin(data) });
     } else {
       // Usando supabaseAdmin pois a role de Secretaria não tem insert no RLS
       let { data, error } = await supabaseAdmin
@@ -346,7 +349,7 @@ export async function POST(req: Request) {
         console.error('[api/profissionais] Erro ao criar profissional:', error.message);
         return NextResponse.json({ error: 'Erro ao criar profissional.' }, { status: 500 });
       }
-      return NextResponse.json({ success: true, profissional: data });
+      return NextResponse.json({ success: true, profissional: removerPin(data) });
     }
   } catch (err) {
     console.error(
@@ -358,13 +361,8 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('profissionais', 'write');
   if (auth.error) return auth.error;
-
-  const canEdit = await checkEditPermission(auth);
-  if (!canEdit) {
-    return NextResponse.json({ error: 'Permissão negada. Você não tem acesso de edição/exclusão para profissionais.' }, { status: 403 });
-  }
 
   try {
     const { searchParams } = new URL(req.url);

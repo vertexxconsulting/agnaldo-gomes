@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase-admin';
-import { requireAuth, requireStudioAuth } from '@/lib/api-auth';
+import { requireModulePermission } from '@/lib/api-auth';
 
 // Tradutor amigável de erros do Supabase / Postgres
 function traduzirErroDB(error: any): string {
@@ -19,7 +19,7 @@ function traduzirErroDB(error: any): string {
 }
 
 export async function GET(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('comissoes', 'read');
   if (auth.error) return auth.error;
   try {
     const { searchParams } = new URL(req.url);
@@ -49,7 +49,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireAuth(['studio_admin', 'studio_secretaria']);
+  const auth = await requireModulePermission('comissoes', 'write');
   if (auth.error) return auth.error;
   try {
     const body = await req.json();
@@ -138,7 +138,7 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const auth = await requireAuth(['studio_admin', 'studio_secretaria']);
+  const auth = await requireModulePermission('comissoes', 'write');
   if (auth.error) return auth.error;
   try {
     const { searchParams } = new URL(req.url);

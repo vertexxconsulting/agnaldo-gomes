@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Plus, Edit, Trash2, Search, Clock, User2, CheckCircle2, Calendar, ChevronDown, Lock, Eye, EyeOff } from 'lucide-react';
+import { Plus, Edit, Trash2, Search, Clock, User2, CheckCircle2, Calendar, ChevronDown, Lock } from 'lucide-react';
 import Image from 'next/image';
 
 import { toast } from 'sonner';
@@ -57,8 +57,8 @@ function getCategoriaLabel(prof: Profissional): string {
 
 export default function ProfissionaisPage() {
   const { isReadOnly, isSuperAdmin } = useModulePermission('profissionais');
-  // PIN de estoque mascarado no card; revelar é só para admin (fase 3).
-  const [pinsVisiveis, setPinsVisiveis] = useState<Set<string>>(new Set());
+  // PIN de estoque nunca vem para o navegador (fase 4): o card mostra só
+  // se está definido; definir/trocar é PUT /api/admin/estoque/pin (gestão).
   const [profissionais, setProfissionais] = useState<Profissional[]>([]);
   const [servicosCache, setServicosCache] = useState<Servico[]>([]);
   const [profServCache, setProfServCache] = useState<ProfissionalServico[]>([]);
@@ -219,7 +219,7 @@ export default function ProfissionaisPage() {
       }
     }
 
-    const pinDigitado = (form.get('stock_pin') as string)?.trim() || '1234';
+    const pinDigitado = (form.get('stock_pin') as string)?.trim() || '';
     const catFinal = (categoriaSelecionada || '').trim() || (isAuxiliarSelecionado ? 'Auxiliar (Cabelo)' : 'Cabeleireiro(a)');
     const isAuxFinal = Boolean(isAuxiliarSelecionado || catFinal.toLowerCase().includes('auxiliar'));
 
@@ -236,7 +236,8 @@ export default function ProfissionaisPage() {
       ativo: true,
       jornada_semanal: jornada,
       product_commission_pct: editando?.product_commission_pct ?? 0,
-      stock_pin: pinDigitado,
+      // stock_pin fora do payload: PIN só pela rota da gestão, hasheado
+      // no servidor (PUT abaixo). Em branco na edição = manter o atual.
       periodo_recebimento: editando?.periodo_recebimento ?? periodoRecebimento,
     };
 
@@ -272,7 +273,7 @@ export default function ProfissionaisPage() {
         return;
       }
       profissionalId = editando.id;
-      setProfissionais(prev => prev.map(p => p.id === editando.id ? { ...p, ...profissionalData } : p));
+      setProfissionais(prev => prev.map(p => p.id === editando.id ? { ...p, ...profissionalData, stock_pin: null } : p));
     } else {
       const payloadCriacao = { ...profissionalData, profile_id: profileId };
       const resultado = await criarProfissional(payloadCriacao);
@@ -284,9 +285,29 @@ export default function ProfissionaisPage() {
       const novo: Profissional = {
         id: profissionalId,
         ...profissionalData,
+        stock_pin: null,
         criado_em: new Date().toISOString(),
       };
       setProfissionais(prev => [...prev, novo]);
+    }
+
+    // PIN de estoque: definido/trocado só pela gestão, hasheado no servidor.
+    if (pinDigitado) {
+      try {
+        const resPin = await fetch('/api/admin/estoque/pin', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profissionalId, pin: pinDigitado }),
+        });
+        const dataPin = await resPin.json().catch(() => ({}));
+        if (!resPin.ok || dataPin?.ok !== true) {
+          toast.warning(`Profissional salvo, mas o PIN não foi definido: ${dataPin?.error || 'só a gestão define o PIN de estoque.'}`);
+        } else {
+          setProfissionais(prev => prev.map(p => p.id === profissionalId ? { ...p, stock_pin: null, stock_pin_definido: true } as Profissional : p));
+        }
+      } catch {
+        toast.warning('Profissional salvo, mas não foi possível definir o PIN de estoque agora.');
+      }
     }
 
     // Vincular serviços
@@ -491,20 +512,18 @@ export default function ProfissionaisPage() {
                 </div>
                 <div className="sm:col-span-6">
                   <label className="block text-xs text-foreground/60 mb-1 flex items-center gap-1">
-                    <Lock size={12} className="text-gold" /> Senha / PIN Estoque *
+                    <Lock size={12} className="text-gold" /> Senha / PIN Estoque
                   </label>
                   <div className="relative">
                     <input
                       name="stock_pin"
                       type="password"
-                      autoComplete="off" 
-                      defaultValue={editando?.stock_pin ?? '1234'} 
-                      required
-                      placeholder="Ex: 1234" 
-                      className="w-full bg-[var(--color-card)] border border-[var(--border-subtle)] rounded-lg p-2.5 text-foreground text-sm font-mono focus:outline-none focus:border-gold" 
+                      autoComplete="new-password"
+                      placeholder={editando ? 'Em branco mantém o PIN atual' : 'Defina um PIN individual (mín. 4 dígitos)'}
+                      className="w-full bg-[var(--color-card)] border border-[var(--border-subtle)] rounded-lg p-2.5 text-foreground text-sm font-mono focus:outline-none focus:border-gold"
                     />
                   </div>
-                  <p className="text-[10px] text-foreground/40 mt-1">Senha pessoal para dar entrada/baixa no estoque.</p>
+                  <p className="text-[10px] text-foreground/40 mt-1">Senha pessoal para dar entrada/baixa no estoque. Só a gestão define ou troca; o PIN atual não é exibido. Sem PIN definido, a retirada fica bloqueada.</p>
                 </div>
 
                 <div className="sm:col-span-7">
@@ -847,33 +866,11 @@ export default function ProfissionaisPage() {
                     <div className="flex flex-wrap gap-4 text-xs text-foreground/70 mt-2 font-medium">
                       <span className="flex items-center gap-1"><Calendar size={12} /> {stats.totalServicos} serviços</span>
                       <span className="flex items-center gap-1" title="Valor total de serviços executados"><CheckCircle2 size={12} className="text-emerald-700" /> R$ {stats.totalValor.toFixed(2)}</span>
-                      <span className="flex items-center gap-1 text-gold-dim font-bold" title="PIN individual para autorizar entradas e baixas de estoque">
+                      <span className="flex items-center gap-1 text-gold-dim font-bold" title="PIN individual para autorizar entradas e baixas de estoque (validado no servidor; nunca exibido)">
                         <Lock size={12} className="text-gold-dim" /> PIN Estoque:{' '}
                         <span className="font-mono bg-gold/15 px-1.5 py-0.5 rounded text-gold-dim">
-                          {prof.stock_pin
-                            ? pinsVisiveis.has(prof.id)
-                              ? prof.stock_pin
-                              : '••••'
-                            : 'não definido'}
+                          {(prof as any).stock_pin_definido ? '••••' : 'não definido'}
                         </span>
-                        {isSuperAdmin && prof.stock_pin && (
-                          <button
-                            type="button"
-                            aria-label={pinsVisiveis.has(prof.id) ? 'Ocultar PIN' : 'Mostrar PIN'}
-                            title={pinsVisiveis.has(prof.id) ? 'Ocultar PIN' : 'Mostrar PIN'}
-                            className="p-0.5 rounded hover:bg-gold/15 text-gold-dim"
-                            onClick={() =>
-                              setPinsVisiveis((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(prof.id)) next.delete(prof.id);
-                                else next.add(prof.id);
-                                return next;
-                              })
-                            }
-                          >
-                            {pinsVisiveis.has(prof.id) ? <EyeOff size={13} /> : <Eye size={13} />}
-                          </button>
-                        )}
                       </span>
                     </div>
 

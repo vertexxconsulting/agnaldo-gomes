@@ -1,11 +1,9 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
-import { requireAuth } from '@/lib/api-auth';
-
-const ALLOWED_STAFF_ROLES = ['studio_admin', 'studio_secretaria', 'academy_admin', 'loja_admin'] as const;
+import { requireModulePermission } from '@/lib/api-auth';
 
 export async function GET(req: Request) {
-  const auth = await requireAuth([...ALLOWED_STAFF_ROLES]);
+  const auth = await requireModulePermission('marketing', 'read');
   if (auth.error) return auth.error;
 
   try {
@@ -27,7 +25,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireAuth([...ALLOWED_STAFF_ROLES]);
+  const auth = await requireModulePermission('marketing', 'write');
   if (auth.error) return auth.error;
 
   try {
@@ -52,7 +50,7 @@ export async function POST(req: Request) {
 }
 
 export async function PUT(req: Request) {
-  const auth = await requireAuth([...ALLOWED_STAFF_ROLES]);
+  const auth = await requireModulePermission('marketing', 'write');
   if (auth.error) return auth.error;
 
   try {
@@ -82,7 +80,7 @@ export async function PUT(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const auth = await requireAuth([...ALLOWED_STAFF_ROLES]);
+  const auth = await requireModulePermission('marketing', 'write');
   if (auth.error) return auth.error;
 
   try {

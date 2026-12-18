@@ -266,6 +266,9 @@ export default function ComissoesPage() {
   const [formVale, setFormVale] = useState({ professional_id: '', valor: '', observacoes: '', paymentMethod: 'DINHEIRO' as FormaPagamento });
   const [salvandoVale, setSalvandoVale] = useState(false);
   const [erroVale, setErroVale] = useState<string | null>(null);
+  // Erro ao carregar dados financeiros: mostrado na tela, nunca substituído
+  // por valores fictícios (mock) como antes.
+  const [erroCarregamento, setErroCarregamento] = useState<string | null>(null);
 
   // Estados dos Recebíveis por Período
   const semanaAtualPadrao = useMemo(() => getSemanaRange(), []);
@@ -359,10 +362,21 @@ export default function ComissoesPage() {
 
   const carregarDados = async () => {
     setLoading(true);
-    const [profs, svcs, rgs, coms, parcs, taxasData] = await Promise.all([
-      fetchProfissionais(), fetchServicos(), fetchRegrasComissao(),
-      fetchComissoes(), fetchParcelasPendentes(), fetchTaxasPagamento(),
-    ]);
+    setErroCarregamento(null);
+    let profs: Profissional[], svcs: Servico[], rgs: RegraComissao[],
+      coms: Comissao[], parcs: Awaited<ReturnType<typeof fetchParcelasPendentes>>,
+      taxasData: Awaited<ReturnType<typeof fetchTaxasPagamento>>;
+    try {
+      [profs, svcs, rgs, coms, parcs, taxasData] = await Promise.all([
+        fetchProfissionais(), fetchServicos(), fetchRegrasComissao(),
+        fetchComissoes(), fetchParcelasPendentes(), fetchTaxasPagamento(),
+      ]);
+    } catch (err: any) {
+      console.error('Erro ao carregar dados financeiros:', err);
+      setErroCarregamento(err?.message || 'Erro ao carregar dados financeiros.');
+      setLoading(false);
+      return;
+    }
 
     // Verificar se o usuário logado possui permissão administrativa
 
@@ -792,8 +806,13 @@ export default function ComissoesPage() {
   };
 
   const carregarValesSaque = async () => {
-    const data = await fetchValesSaque();
-    setValesSaque(data);
+    try {
+      const data = await fetchValesSaque();
+      setValesSaque(data);
+    } catch (err: any) {
+      console.error('Erro ao carregar vales/saques:', err);
+      setErroCarregamento(err?.message || 'Erro ao carregar vales/saques.');
+    }
   };
 
   const marcarValePago = async (parcelaId: string) => {
@@ -1060,6 +1079,19 @@ export default function ComissoesPage() {
           <div className="text-center py-16 text-foreground/40 flex flex-col items-center gap-3">
             <RefreshCw size={24} className="animate-spin text-foreground" />
             <p className="text-sm">Carregando dados financeiros...</p>
+          </div>
+        )}
+
+        {!loading && erroCarregamento && (
+          <div className="p-4 rounded-xl border border-red-500/40 bg-red-500/10 flex flex-col sm:flex-row sm:items-center gap-3">
+            <AlertTriangle size={18} className="text-red-500 shrink-0" />
+            <p className="text-sm text-foreground flex-1">
+              <strong>Erro ao carregar os dados financeiros.</strong> {erroCarregamento}
+              {' '}Nenhum valor fictício foi exibido; os totais abaixo podem estar incompletos.
+            </p>
+            <Button variant="outline" size="sm" onClick={carregarDados}>
+              Tentar novamente
+            </Button>
           </div>
         )}
 
@@ -2403,26 +2435,24 @@ export default function ComissoesPage() {
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="text-foreground" size={18} />
                     <h4 className="text-sm font-bold text-foreground">
-                      Desconto da Taxa na Base da Comissão
+                      Taxa da Maquininha e Base da Comissão
                     </h4>
-                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider ${
-                      descontarTaxaComissao 
-                        ? 'bg-emerald-500/20 text-black italic border border-emerald-500/30' 
-                        : 'bg-amber-500/20 text-foreground border border-amber-500/30'
-                    }`}>
-                      {descontarTaxaComissao ? 'Ativado (Recomendado)' : 'Desativado'}
+                    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-amber-500/20 text-foreground border border-amber-500/30">
+                      Sem dedução da base
                     </span>
                   </div>
                   <p className="text-xs text-foreground/60 max-w-2xl leading-relaxed">
-                    {descontarTaxaComissao
-                      ? 'Ao vender por cartão, a taxa da maquininha é deduzida antes da partilha. O profissional recebe a porcentagem contratada sobre o valor líquido real recebido pelo salão.'
-                      : 'O salão assume 100% das taxas de cartão sozinho. O profissional recebe a comissão calculada sobre o valor bruto integral, diminuindo a margem do salão.'}
+                    A comissão é calculada no servidor com a fórmula única da gestão: serviço menos
+                    insumos (e produto pelo % do vendedor). A taxa da maquininha não é deduzida dessa
+                    base; ela define o vencimento das parcelas (D+n) e fica registrada na nota de cada
+                    parcela. O interruptor ao lado é legado e não altera o cálculo atual.
                   </p>
                 </div>
 
                 <button
                   type="button"
-                  disabled={salvandoConfigTaxa}
+                  disabled
+                  title="Legado: não altera a base atual da comissão (serviço − insumos)"
                   onClick={handleToggleConfigTaxa}
                   className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 ${
                     descontarTaxaComissao

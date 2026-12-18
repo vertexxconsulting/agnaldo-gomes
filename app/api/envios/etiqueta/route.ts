@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
 import { emitirEtiqueta } from '@/lib/envios';
-import { requireLojaAuth } from '@/lib/api-auth';
+import { requireModulePermission } from '@/lib/api-auth';
 
 /** Emite a etiqueta oficial (Melhor Envio) para um pedido pago. */
 export async function POST(req: Request) {
-  const auth = await requireLojaAuth();
+  const auth = await requireModulePermission('loja_pedidos', 'write', { allowRoles: ['studio_admin'] });
   if (auth.error) return auth.error;
   try {
     const body = await req.json();

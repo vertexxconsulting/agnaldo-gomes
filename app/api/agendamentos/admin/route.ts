@@ -1,10 +1,44 @@
 import { NextResponse } from 'next/server';
-import { requireStudioAuth } from '@/lib/api-auth';
+import { requireModulePermission, getMeuProfissionalId } from '@/lib/api-auth';
+
+// Matriz agenda: secretária/gestão com agenda=write mexem em todos;
+// profissional/auxiliar só nos próprios atendimentos (titular ou auxiliar,
+// via assistant_ids ou _meta.auxiliares_ids em sub_services).
+function auxiliaresDoAgendamento(app: any): string[] {
+  if (Array.isArray(app?.assistant_ids)) return app.assistant_ids;
+  const meta = Array.isArray(app?.sub_services) ? app.sub_services.find((x: any) => x?._meta) : null;
+  return Array.isArray(meta?.auxiliares_ids) ? meta.auxiliares_ids : [];
+}
+
+function ehDonoDoAgendamento(app: any, meuId: string | null): boolean {
+  if (!meuId || !app) return false;
+  return app.professional_id === meuId || auxiliaresDoAgendamento(app).includes(meuId);
+}
+
+const negadoAgenda = () =>
+  NextResponse.json({ error: 'Acesso negado: permissão insuficiente neste módulo' }, { status: 403 });
+
+/** Escrita na agenda: agenda=write livre; profissional/auxiliar restrito ao próprio. */
+async function authAgendaEscrita(): Promise<{ error: NextResponse | null; meuId: string | null; restrito: boolean }> {
+  const authWrite = await requireModulePermission('agenda', 'write');
+  if (!authWrite.error) return { error: null, meuId: null, restrito: false };
+  const authProf = await requireModulePermission('agenda', 'read', { profissional: 'read', auxiliar: 'read' });
+  if (authProf.error || !authProf.user ||
+      (authProf.user.role !== 'studio_profissional' && authProf.user.role !== 'studio_auxiliar')) {
+    return { error: authWrite.error, meuId: null, restrito: false };
+  }
+  const meuId = await getMeuProfissionalId(authProf.user);
+  if (!meuId) return { error: negadoAgenda(), meuId: null, restrito: false };
+  return { error: null, meuId, restrito: true };
+}
 import { getSupabaseServiceClient } from '@/lib/supabase/server';
 
 export async function GET(req: Request) {
-  const auth = await requireStudioAuth();
+  const auth = await requireModulePermission('agenda', 'read', { profissional: 'read', auxiliar: 'read' });
   if (auth.error) return auth.error;
+  // Profissional/auxiliar só enxergam os próprios atendimentos.
+  const restrito = auth.user?.role === 'studio_profissional' || auth.user?.role === 'studio_auxiliar';
+  const meuId = restrito && auth.user ? await getMeuProfissionalId(auth.user) : null;
 
   try {
     const supabase = await getSupabaseServiceClient();
@@ -29,6 +63,9 @@ export async function GET(req: Request) {
 
       if (errItem) {
         return NextResponse.json({ error: errItem.message }, { status: 500 });
+      }
+      if (restrito && !ehDonoDoAgendamento(item, meuId)) {
+        return NextResponse.json(null);
       }
       return NextResponse.json(item || null);
     }
@@ -56,7 +93,10 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json(agendamentos || []);
+    const lista = restrito
+      ? (agendamentos || []).filter((a: any) => ehDonoDoAgendamento(a, meuId))
+      : (agendamentos || []);
+    return NextResponse.json(lista);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Erro interno';
     return NextResponse.json({ error: message }, { status: 500 });
@@ -77,8 +117,8 @@ function appointmentAllowsOverlap(app: any): boolean {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireStudioAuth();
-  if (auth.error) return auth.error;
+  const { error: authError, meuId, restrito } = await authAgendaEscrita();
+  if (authError) return authError;
 
   try {
     const supabase = await getSupabaseServiceClient();
@@ -102,6 +142,11 @@ export async function POST(req: Request) {
 
     if (!cliente_id || !profissional_id || !servico_id || !data || !hora_inicio) {
       return NextResponse.json({ error: 'Todos os campos obrigatórios devem ser preenchidos.' }, { status: 400 });
+    }
+
+    if (restrito && profissional_id !== meuId &&
+        !(Array.isArray(auxiliares_ids) && auxiliares_ids.includes(meuId))) {
+      return negadoAgenda();
     }
 
     const canalDb = (canal === 'online' || canal === 'ONLINE') ? 'ONLINE' : 'RECEPTION';
@@ -366,8 +411,8 @@ export async function POST(req: Request) {
 }
 
 export async function PUT(req: Request) {
-  const auth = await requireStudioAuth();
-  if (auth.error) return auth.error;
+  const { error: authError, meuId, restrito } = await authAgendaEscrita();
+  if (authError) return authError;
 
   try {
     const supabase = await getSupabaseServiceClient();
@@ -392,6 +437,30 @@ export async function PUT(req: Request) {
 
     if (!id) {
       return NextResponse.json({ error: 'ID do agendamento é obrigatório.' }, { status: 400 });
+    }
+
+    if (restrito) {
+      let { data: existente }: { data: any } = await supabase
+        .from('salon_appointments')
+        .select('professional_id, assistant_ids, sub_services')
+        .eq('id', id)
+        .maybeSingle();
+      if (!existente) {
+        // Coluna assistant_ids ausente em banco antigo: dono pelo _meta.
+        const retry = await supabase
+          .from('salon_appointments')
+          .select('professional_id, sub_services')
+          .eq('id', id)
+          .maybeSingle();
+        existente = retry.data;
+      }
+      if (!existente || !ehDonoDoAgendamento(existente, meuId)) return negadoAgenda();
+      // O resultado também precisa continuar sendo dele (não transfere p/ outro).
+      const novoTitular = profissional_id || existente.professional_id;
+      const novosAuxiliares = auxiliares_ids !== undefined
+        ? (Array.isArray(auxiliares_ids) ? auxiliares_ids : [])
+        : auxiliaresDoAgendamento(existente);
+      if (novoTitular !== meuId && !novosAuxiliares.includes(meuId as string)) return negadoAgenda();
     }
 
     let calculatedHoraFim = hora_fim;
@@ -568,7 +637,9 @@ export async function PUT(req: Request) {
           .gt('date', data)
           .not('status', 'in', '("CANCELLED","COMPLETED")');
 
-        if (profissional_id) {
+        if (restrito) {
+          futureQuery = futureQuery.eq('professional_id', meuId);
+        } else if (profissional_id) {
           futureQuery = futureQuery.eq('professional_id', profissional_id);
         }
 
@@ -652,8 +723,8 @@ export async function PUT(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const auth = await requireStudioAuth();
-  if (auth.error) return auth.error;
+  const { error: authError, meuId, restrito } = await authAgendaEscrita();
+  if (authError) return authError;
 
   try {
     const supabase = await getSupabaseServiceClient();
@@ -673,16 +744,21 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: 'ID do agendamento é obrigatório' }, { status: 400 });
     }
 
+    // Exclusão/cancelamento em massa (futuros) só agenda=write
+    // (secretária/gestão); profissional/auxiliar só o dia, no próprio.
+    if (restrito && modo !== 'apenas_dia') return negadoAgenda();
+
     // 1. Obter os dados do agendamento atual
     const { data: appt, error: errAppt } = await supabase
       .from('salon_appointments')
-      .select('id, customer_id, date, status, professional_id')
+      .select('id, customer_id, date, status, professional_id, assistant_ids, sub_services')
       .eq('id', id)
       .maybeSingle();
 
     if (errAppt || !appt) {
       return NextResponse.json({ error: 'Agendamento não encontrado' }, { status: 404 });
     }
+    if (restrito && !ehDonoDoAgendamento(appt, meuId)) return negadoAgenda();
 
     const agora = new Date().toISOString();
     let cancelados = 0;
