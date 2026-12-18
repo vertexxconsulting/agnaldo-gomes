@@ -168,9 +168,13 @@ export default function LojaHome() {
         )}
       </AnimatePresence>
 
-      {/* Banner Principal com Transição */}
-      <section className="relative w-full h-[250px] md:h-[350px] flex items-center overflow-hidden border-b border-slate-200">
-        <div className="absolute inset-0 w-full h-full bg-slate-900">
+      {/* Banner Principal com Transição.
+          A mídia é banner claro com texto embutido (ex.: "Parfum de Maison"):
+          ela fica numa faixa própria, sem corte e sem nada por cima, e o
+          título/busca vão para a faixa escura logo abaixo. Sobrepor os dois
+          prejudicava a leitura dos dois textos. */}
+      <section className="relative w-full flex flex-col overflow-hidden border-b border-slate-200 bg-slate-950">
+        <div className="relative w-full aspect-[16/7] max-h-[240px] md:max-h-[280px] bg-[#f4f4f4]">
           <AnimatePresence mode="wait">
             <motion.div
               key={currentSlide}
@@ -191,7 +195,7 @@ export default function LojaHome() {
                   muted
                   playsInline
                   onError={() => marcarSlideQuebrado(currentSlide)}
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-contain"
                 />
               ) : (
                 // Fallback do vídeo quebrado (e slides de imagem): nunca hero vazio.
@@ -200,7 +204,7 @@ export default function LojaHome() {
                   alt="Agnaldo Gomes Store"
                   fill
                   sizes="100vw"
-                  className="object-cover"
+                  className="object-contain"
                   priority={currentSlide === 0}
                   onError={() => {
                     if (heroSlides[currentSlide].type !== 'video') marcarSlideQuebrado(currentSlide);
@@ -211,14 +215,13 @@ export default function LojaHome() {
           </AnimatePresence>
         </div>
 
-        {/* Overlay com CTA e Barra de Busca */}
-        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/30 to-slate-950/50" />
-        <div className="relative z-10 container mx-auto px-4 md:px-6 flex flex-col items-center justify-center gap-5 text-center">
+        {/* Título e Barra de Busca: faixa escura abaixo da mídia, sem sobreposição */}
+        <div className="relative container mx-auto px-4 md:px-6 py-5 md:py-6 flex flex-col items-center justify-center gap-4 text-center">
           <div>
             <p className="text-[10px] md:text-[11px] font-bold text-amber-400 uppercase tracking-[0.3em] mb-2">
               A Loja Oficial do Agnaldo Gomes
             </p>
-            <h1 className="text-xl md:text-3xl font-bold text-white uppercase tracking-wider leading-tight">
+            <h1 className="text-lg md:text-2xl font-bold text-white uppercase tracking-wider leading-tight">
               Produtos selecionados pelo <span className="text-amber-400">profissional</span> que você admira
             </h1>
           </div>
