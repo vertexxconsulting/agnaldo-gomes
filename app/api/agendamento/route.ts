@@ -77,9 +77,12 @@ export async function POST(req: Request) {
       req.headers.get('idempotency-key') || body.idempotency_key || '',
     ).trim().slice(0, 200) || null;
 
-    if (!servicoId || !profissionalId || !nome || !telefone) {
+    // Nome é opcional para cliente já cadastrado: se vier vazio, o
+    // servidor resolve pelo cadastro existente do telefone (abaixo,
+    // depois do rate limit). Sem cadastro e sem nome = 400.
+    if (!servicoId || !profissionalId || !telefone) {
       return NextResponse.json(
-        { error: 'Todos os campos são obrigatórios: servicoId, profissionalId, nome, telefone' },
+        { error: 'Todos os campos são obrigatórios: servicoId, profissionalId, telefone' },
         { status: 400 },
       );
     }
@@ -87,7 +90,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Serviço ou profissional inválido.' }, { status: 400 });
     }
 
-    const nomeSanitizado = sanitizeInput(String(nome));
+    let nomeSanitizado = nome ? sanitizeInput(String(nome)) : '';
     const telefoneLimpo = validatePhone(String(telefone));
     const emailSanitizado = email ? validateEmail(String(email)) : null;
 
@@ -100,6 +103,20 @@ export async function POST(req: Request) {
         { error: 'Muitas tentativas de agendamento. Aguarde um pouco e tente de novo, ou chame o salão no WhatsApp.' },
         { status: 429, headers: getRateLimitHeaders(limite) },
       );
+    }
+
+    // Nome vazio + cliente reconhecido pelo telefone: usa o nome do
+    // cadastro existente (só no servidor; a resposta não devolve PII).
+    if (!nomeSanitizado) {
+      const { buscarClientePorTelefone } = await import('@/lib/crm-sync');
+      const existente = await buscarClientePorTelefone(supabase, telefoneLimpo);
+      nomeSanitizado = sanitizeInput(String(existente?.name || ''));
+      if (!nomeSanitizado) {
+        return NextResponse.json(
+          { error: 'Informe seu nome completo para continuar.' },
+          { status: 400 },
+        );
+      }
     }
 
     // 1. Serviço, profissional e vínculo reais do banco (sem mock/default)

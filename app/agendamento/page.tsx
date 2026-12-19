@@ -78,6 +78,7 @@ export default function AgendamentoPage() {
   const [telefoneVerificado, setTelefoneVerificado] = useState(false);
   const [verificandoTelefone, setVerificandoTelefone] = useState(false);
   const [clienteReconhecido, setClienteReconhecido] = useState<string | null>(null);
+  const [atualizarDados, setAtualizarDados] = useState(false);
   const [buscaServico, setBuscaServico] = useState('');
   const [catServicoFiltro, setCatServicoFiltro] = useState('todas');
   const [errorWhatsApp, setErrorWhatsApp] = useState('');
@@ -194,6 +195,9 @@ export default function AgendamentoPage() {
 
   // Serviço selecionado
   const servicoSelecionado = servicos.find(s => s.id === formData.servicoId);
+  // Cliente reconhecido não redigita os dados: exibição usa o primeiro
+  // nome mascarado que a API de verificação já devolveu.
+  const nomeExibicao = formData.nome.trim() || clienteReconhecido || '';
 
   // Regra de Negócio: Dia da Noiva e Maquiagem Profissional (sinal obrigatório de 50%)
   const nomeSvc = (servicoSelecionado?.nome || '').toLowerCase();
@@ -247,6 +251,7 @@ export default function AgendamentoPage() {
           // saúda pelo nome mascarado e o cliente confirma/digita os
           // próprios dados — nada de CPF/e-mail/endereço pré-preenchidos.
           setClienteReconhecido(data.primeiroNomeMascarado || '');
+          setAtualizarDados(false);
           setTelefoneVerificado(true);
           return;
         }
@@ -261,6 +266,7 @@ export default function AgendamentoPage() {
 
     // Não encontrado: libera formulário para novo cliente
     setClienteReconhecido(null);
+    setAtualizarDados(false);
     setTelefoneVerificado(true);
   };
 
@@ -500,7 +506,7 @@ export default function AgendamentoPage() {
       console.error('Erro no agendamento:', err);
       // Fallback de segurança: se a API retornar instabilidade, envia os dados diretamente para o WhatsApp do salão
       const destino = whatsappSalaoFormatado || '5542998271222';
-      const msgTexto = `*Novo Agendamento Solicitado* 📅\n\n👤 *Cliente:* ${formData.nome || 'Cliente'}\n📞 *Telefone:* ${formData.telefone}\n✂️ *Serviço:* ${servicoSelecionado?.nome || 'Serviço'}\n👤 *Profissional:* ${profissionalSelecionado?.nome || 'Especialista'}\n\n🗓️ *Data/Hora:* A ser definida pela secretaria\n\n_Olá! Gostaria de agendar este procedimento no Studio Agnaldo Gomes._`;
+      const msgTexto = `*Novo Agendamento Solicitado* 📅\n\n👤 *Cliente:* ${nomeExibicao || 'Cliente'}\n📞 *Telefone:* ${formData.telefone}\n✂️ *Serviço:* ${servicoSelecionado?.nome || 'Serviço'}\n👤 *Profissional:* ${profissionalSelecionado?.nome || 'Especialista'}\n\n🗓️ *Data/Hora:* A ser definida pela secretaria\n\n_Olá! Gostaria de agendar este procedimento no Studio Agnaldo Gomes._`;
       const fallbackUrl = `https://api.whatsapp.com/send?phone=${destino}&text=${encodeURIComponent(msgTexto)}`;
 
       const tentarDireto = confirm(`Aviso do agendamento: ${err.message || 'Houve uma instabilidade temporária'}.\n\nDeseja enviar sua solicitação diretamente para o WhatsApp do salão agora?`);
@@ -562,8 +568,8 @@ export default function AgendamentoPage() {
           {/* Header Centralizado acima das colunas */}
           <div className="text-center mb-8 lg:mb-10">
           <h1 className="text-3xl font-black text-foreground mb-2 flex flex-col items-center justify-center gap-2">
-            {formData.nome && step !== 'telefone' && (
-              <span className="text-xl font-bold text-gold tracking-tight">Olá, {formData.nome}!</span>
+            {nomeExibicao && step !== 'telefone' && (
+              <span className="text-xl font-bold text-gold tracking-tight">Olá, {nomeExibicao}!</span>
             )}
             <div className="flex items-center justify-center gap-2">
               {isNoiva && <Crown size={28} className="text-amber-500" />}
@@ -648,7 +654,9 @@ export default function AgendamentoPage() {
               <p className="text-sm text-foreground/60">
                 {!telefoneVerificado 
                   ? "Informe seu WhatsApp para iniciarmos o agendamento." 
-                  : "Por favor, complete seus dados para continuarmos."}
+                  : clienteReconhecido !== null && !atualizarDados
+                    ? "Seus dados já estão no nosso cadastro — é só continuar."
+                    : "Por favor, complete seus dados para continuarmos."}
               </p>
               
               {!telefoneVerificado ? (
@@ -693,7 +701,7 @@ export default function AgendamentoPage() {
                       <UserCheck size={20} className="text-emerald-700 dark:text-black italic shrink-0" />
                       <div>
                         <p className="font-bold text-emerald-950 dark:text-emerald-100 text-sm">Cadastro localizado!</p>
-                        <p className="text-emerald-900/80 dark:text-black italic/80">{clienteReconhecido ? <>Bem-vindo(a) de volta, <strong>{clienteReconhecido}</strong>! </> : 'Que bom te ver de novo! '}Por segurança, confirme seus dados abaixo para continuar.</p>
+                        <p className="text-emerald-900/80 dark:text-black italic/80">{clienteReconhecido ? <>Bem-vindo(a) de volta, <strong>{clienteReconhecido}</strong>! </> : 'Que bom te ver de novo! '}Seus dados já estão no nosso cadastro — é só continuar, sem preencher nada de novo.</p>
                       </div>
                     </div>
                   ) : (
@@ -711,19 +719,30 @@ export default function AgendamentoPage() {
                         disabled
                         className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-3 text-sm text-foreground/70 cursor-not-allowed font-mono font-bold tracking-widest"
                       />
-                      <Button type="button" variant="outline" onClick={() => setTelefoneVerificado(false)}>Alterar</Button>
+                      <Button type="button" variant="outline" onClick={() => { setTelefoneVerificado(false); setClienteReconhecido(null); setAtualizarDados(false); }}>Alterar</Button>
                     </div>
                   </div>
+                  {clienteReconhecido !== null && !atualizarDados ? (
+                    <div className="md:col-span-2">
+                      <button
+                        type="button"
+                        onClick={() => setAtualizarDados(true)}
+                        className="text-xs font-semibold text-gold hover:underline"
+                      >
+                        Atualizar meus dados
+                      </button>
+                    </div>
+                  ) : (<>
                   <div>
-                    <label className="block text-xs font-bold text-foreground/70 mb-1.5">Nome Completo *</label>
+                    <label className="block text-xs font-bold text-foreground/70 mb-1.5">Nome Completo{clienteReconhecido === null ? ' *' : ' (opcional)'}</label>
                     <input
                       type="text"
                       value={formData.nome}
                       onChange={e => handleInputChange('nome', e.target.value)}
                       placeholder="Seu nome completo"
                       className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-3 text-sm text-foreground focus:outline-none focus:border-gold"
-                      required
-                      autoFocus
+                      required={clienteReconhecido === null}
+                      autoFocus={clienteReconhecido === null}
                     />
                   </div>
                   <div>
@@ -848,13 +867,14 @@ export default function AgendamentoPage() {
                       </div>
                     </div>
                   </div>
+                  </>)}
                   <div className="md:col-span-2">
                     <Button 
                       type="button" 
                       variant="primary" 
                       className="mt-6 w-full font-bold" 
                       onClick={() => {
-                        if (!formData.nome) {
+                        if (clienteReconhecido === null && !formData.nome.trim()) {
                           alert("Por favor, preencha o Nome Completo.");
                           return;
                         }
@@ -1186,7 +1206,7 @@ export default function AgendamentoPage() {
               <div className="space-y-3 text-sm bg-[var(--background)] p-4 rounded-xl border border-[var(--border-subtle)]">
                 <div className="flex justify-between py-1.5 border-b border-[var(--border-subtle)]">
                   <span className="text-foreground/60">Cliente:</span>
-                  <span className="font-bold text-foreground">{formData.nome}</span>
+                  <span className="font-bold text-foreground">{nomeExibicao || 'Cliente cadastrado'}</span>
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-[var(--border-subtle)]">
                   <span className="text-foreground/60">WhatsApp:</span>
