@@ -10,6 +10,7 @@ import {
   ehSolicitacaoSemHorario, horaParaMinutos, validarHorarioPublico,
 } from '@/lib/agenda-regras';
 import { AgendaErro, checarDisponibilidade, inserirAgendamentosComTrava } from '@/lib/agenda-server';
+import { ehProfissionalAuxiliar } from '@/lib/profissional-auxiliar';
 
 /**
  * Agendamento público (fase 3 anti-spam/PII + fase 5A agenda):
@@ -125,7 +126,7 @@ export async function POST(req: Request) {
         .select('id, name, category, price, duration_minutes, active, visible_in_app')
         .eq('id', servicoId).maybeSingle(),
       supabase.from('salon_professionals')
-        .select('id, name, active, weekly_schedule')
+        .select('id, name, active, weekly_schedule, categoria, specialties, role_title')
         .eq('id', profissionalId).maybeSingle(),
       supabase.from('salon_professional_services')
         .select('professional_id')
@@ -147,6 +148,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Serviço indisponível para agendamento online.' }, { status: 400 });
     }
     if (!profissional || profissional.active === false) {
+      return NextResponse.json({ error: 'Profissional indisponível para agendamento online.' }, { status: 400 });
+    }
+    // Auxiliar não tem cadeira própria: não aparece na vitrine pública
+    // nem aceita agendamento online direto (interno/admin segue livre).
+    if (ehProfissionalAuxiliar(profissional)) {
       return NextResponse.json({ error: 'Profissional indisponível para agendamento online.' }, { status: 400 });
     }
     if (!vinculoRes.data) {

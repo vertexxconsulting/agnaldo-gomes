@@ -23,7 +23,6 @@ import {
   MapPin
 } from 'lucide-react';
 import { Button } from '@/components/Button';
-import { getServicos, getProfissionais, getProfissionalServico } from '@/lib/mock-data';
 import type { Servico, Profissional, ProfissionalServico } from '@/lib/gestao-types';
 import { obterHorariosSalao, DEFAULT_HORARIOS_SALAO } from '@/lib/ia-config';
 import { normalizarTelefoneDestino } from '@/lib/whatsapp';
@@ -69,6 +68,7 @@ export default function AgendamentoPage() {
   const [profissionais, setProfissionais] = useState<Profissional[]>([]);
   const [profServicos, setProfServicos] = useState<ProfissionalServico[]>([]);
   const [loading, setLoading] = useState(true);
+  const [erroVitrine, setErroVitrine] = useState('');
   const [agendamentoAtivo, setAgendamentoAtivo] = useState(true);
   const [whatsappSalao, setWhatsappSalao] = useState('5542998271222');
   
@@ -113,17 +113,24 @@ export default function AgendamentoPage() {
     endereco: '',
   });
 
-  // Carregar dados
-  useEffect(() => {
-    const carregarDados = async () => {
-      setLoading(true);
-      const [sData, pData, psData] = await Promise.all([
-        getServicos(),
-        getProfissionais(),
-        getProfissionalServico()
-      ]);
+  // Carregar vitrine pública (profissionais/serviços/vínculos reais).
+  // NUNCA cai em mock: antes, visitante anônimo recebia profissionais
+  // fictícios do lib/mock-data. Falha/vazio = erro honesto com retry.
+  const carregarDados = async () => {
+    setLoading(true);
+    setErroVitrine('');
+    try {
+      const res = await fetch('/api/agendamento/vitrine');
+      if (!res.ok) throw new Error(`vitrine ${res.status}`);
+      const data = await res.json();
+      const pData: Profissional[] = Array.isArray(data.profissionais) ? data.profissionais : [];
+      const sData: Servico[] = Array.isArray(data.servicos) ? data.servicos : [];
+      const psData: ProfissionalServico[] = Array.isArray(data.vinculos) ? data.vinculos : [];
+      if (pData.length === 0 || sData.length === 0) {
+        throw new Error('vitrine vazia');
+      }
       setServicos(sData);
-      setProfissionais(pData.filter(p => p.ativo));
+      setProfissionais(pData);
       setProfServicos(psData);
 
       // Se veio com servicoParam, tenta pré-selecionar o profissional vinculado
@@ -133,23 +140,30 @@ export default function AgendamentoPage() {
           setFormData(prev => ({ ...prev, profissionalId: vinculo.profissional_id, servicoId: servicoParam }));
         }
       }
+    } catch (e) {
+      console.error('Erro ao carregar vitrine do agendamento:', e);
+      setErroVitrine('Não conseguimos carregar os profissionais e serviços agora. Confira sua conexão e tente de novo — ou chame o salão no WhatsApp.');
+    }
 
-      try {
-        const res = await fetch('/api/admin/loja/settings');
-        if (res.ok) {
-          const lojaData = await res.json();
-          setAgendamentoAtivo(lojaData.agendamento_ativo ?? true);
-          if (lojaData.whatsapp_contato && lojaData.whatsapp_contato.trim()) {
-            setWhatsappSalao(lojaData.whatsapp_contato.trim());
-          }
+    try {
+      const res = await fetch('/api/admin/loja/settings');
+      if (res.ok) {
+        const lojaData = await res.json();
+        setAgendamentoAtivo(lojaData.agendamento_ativo ?? true);
+        if (lojaData.whatsapp_contato && lojaData.whatsapp_contato.trim()) {
+          setWhatsappSalao(lojaData.whatsapp_contato.trim());
         }
-      } catch (e) {
-        console.error('Erro ao carregar configurações globais:', e);
       }
+    } catch (e) {
+      console.error('Erro ao carregar configurações globais:', e);
+    }
 
-      setLoading(false);
-    };
+    setLoading(false);
+  };
+
+  useEffect(() => {
     carregarDados();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [servicoParam]);
 
   // Step 'data' oculto para simplificar o fluxo (secretaria cuida disso)
@@ -244,27 +258,32 @@ export default function AgendamentoPage() {
         return;
       }
 
-      if (res.ok) {
-        const data = await res.json();
-        if (data.found) {
-          // A API devolve só { found, primeiroNomeMascarado } (sem PII):
-          // saúda pelo nome mascarado e o cliente confirma/digita os
-          // próprios dados — nada de CPF/e-mail/endereço pré-preenchidos.
-          setClienteReconhecido(data.primeiroNomeMascarado || '');
-          setAtualizarDados(false);
-          setTelefoneVerificado(true);
-          return;
-        }
+      if (!res.ok) {
+        // Erro do servidor NÃO é "cliente novo": não fingir cadastro
+        // inexistente (era a falha intermitente de 19/12). Pede retry.
+        setErrorWhatsApp('Não conseguimos consultar seu cadastro agora. Toque em continuar para tentar de novo.');
+        return;
       }
-      // Erro não-429 ou não encontrado: segue para o formulário abaixo
-      // (o vínculo com o cadastro é feito no servidor pelo telefone).
+
+      const data = await res.json();
+      if (data.found) {
+        // A API devolve só { found, primeiroNomeMascarado } (sem PII):
+        // saúda pelo nome mascarado e o cliente confirma/digita os
+        // próprios dados — nada de CPF/e-mail/endereço pré-preenchidos.
+        setClienteReconhecido(data.primeiroNomeMascarado || '');
+        setAtualizarDados(false);
+        setTelefoneVerificado(true);
+        return;
+      }
     } catch (err) {
       console.warn('Erro ao consultar cadastro por telefone:', err);
+      setErrorWhatsApp('Falha de conexão ao consultar seu cadastro. Toque em continuar para tentar de novo.');
+      return;
     } finally {
       setVerificandoTelefone(false);
     }
 
-    // Não encontrado: libera formulário para novo cliente
+    // Não encontrado confirmado: libera formulário para novo cliente
     setClienteReconhecido(null);
     setAtualizarDados(false);
     setTelefoneVerificado(true);
@@ -523,6 +542,25 @@ export default function AgendamentoPage() {
         <div className="text-center">
           <div className="w-16 h-16 border-4 border-gold border-t-transparent rounded-full animate-spin mb-4 mx-auto" />
           <p className="text-foreground/70">Carregando horários e serviços do Studio...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (erroVitrine && !loading) {
+    return (
+      <div className="min-h-screen bg-[var(--background)] flex flex-col items-center justify-center p-6 text-center">
+        <div className="max-w-md p-8 bg-[var(--color-card)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl">
+          <AlertTriangle size={48} className="text-amber-500 mx-auto mb-4" />
+          <h1 className="text-2xl font-serif font-bold text-foreground mb-2">Algo não carregou</h1>
+          <p className="text-foreground/70 mb-6 leading-relaxed">{erroVitrine}</p>
+          <Button
+            variant="primary"
+            className="w-full font-bold flex items-center justify-center gap-2"
+            onClick={carregarDados}
+          >
+            Tentar de novo
+          </Button>
         </div>
       </div>
     );
