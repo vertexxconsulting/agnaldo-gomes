@@ -163,7 +163,9 @@ export function agruparServicosPorCategoria<T extends ServicoBasico>(
   for (const servico of servicos || []) {
     if (termos.length > 0) {
       const texto = normalizarTextoServico(`${servico.nome} ${servico.categoria || ''}`);
-      if (!termos.every(t => texto.includes(t))) continue;
+      // Grafia rápida: "mex" acha "mechas", "escova"/"eskova" idem (x<->ch, k<->c).
+      const variantes = (t: string) => [t, t.replace(/x/g, 'ch'), t.replace(/ch/g, 'x'), t.replace(/k/g, 'c')];
+      if (!termos.every(t => variantes(t).some(v => texto.includes(v)))) continue;
     }
     const categoria = (servico.categoria || '').trim() || 'Outros';
     let grupo = porCategoria.get(categoria);
