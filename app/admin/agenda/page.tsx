@@ -24,6 +24,7 @@ import { supabase } from '@/lib/supabase';
 import { ROLES, getUserRole, getTrustedRole, getLowPrivilegeRole, fromDbRole, normalizeRole, isOwner } from '@/lib/auth';
 import { GRADE_AGENDA_MINUTOS } from '@/lib/agenda-grade';
 import { hojeBRT } from '@/lib/data-brt';
+import { ordenarAcessoRapido, agruparServicosPorCategoria, type FrequentesResultado } from '@/lib/servicos-frequentes';
 
 /**
  * Cores por segmento de fluxo da Agenda (definidas por processo):
@@ -552,6 +553,11 @@ function AgendaContent() {
     replicate_to_future: false,
   });
 
+  // Acesso rápido + busca de serviço no modal de agendamento
+  const [buscaServico, setBuscaServico] = useState('');
+  const [frequentesServico, setFrequentesServico] = useState<{ profissionalId: string; dados: FrequentesResultado } | null>(null);
+  const frequentesCacheRef = useRef<Map<string, FrequentesResultado>>(new Map());
+
   // Busca e filtro de clientes no modal de agendamento
   const [buscaCliente, setBuscaCliente] = useState('');
   const [clienteDropdownAberto, setClienteDropdownAberto] = useState(false);
@@ -959,6 +965,61 @@ function AgendaContent() {
     }
     return [];
   }, [formData.profissional_id, profServicos, servicos]);
+
+  // Frequentes do profissional (90 dias) para os botões de acesso rápido;
+  // cache por profissional, falha de rede cai no fallback corte/escova/mechas.
+  useEffect(() => {
+    setBuscaServico('');
+    const profId = formData.profissional_id;
+    if (!showForm || !profId) return;
+    const emCache = frequentesCacheRef.current.get(profId);
+    if (emCache) {
+      setFrequentesServico({ profissionalId: profId, dados: emCache });
+      return;
+    }
+    let cancelado = false;
+    fetch(`/api/admin/agenda/servicos-frequentes?profissional_id=${encodeURIComponent(profId)}`)
+      .then(res => (res.ok ? res.json() : null))
+      .then((dados: FrequentesResultado | null) => {
+        if (cancelado || !dados) return;
+        frequentesCacheRef.current.set(profId, dados);
+        setFrequentesServico({ profissionalId: profId, dados });
+      })
+      .catch(() => { /* fallback local cobre */ });
+    return () => { cancelado = true; };
+  }, [showForm, formData.profissional_id]);
+
+  const frequentesDoProfissional = frequentesServico?.profissionalId === formData.profissional_id
+    ? frequentesServico.dados
+    : null;
+  const servicosAcessoRapido = useMemo(
+    () => ordenarAcessoRapido(servicosDoProfissional, frequentesDoProfissional?.frequentes ?? []),
+    [servicosDoProfissional, frequentesDoProfissional],
+  );
+  const gruposServicos = useMemo(
+    () => agruparServicosPorCategoria(servicosDoProfissional, buscaServico),
+    [servicosDoProfissional, buscaServico],
+  );
+  // Adicionais mais comuns junto do principal escolhido (combo frequente)
+  const combosDoServico = useMemo(() => {
+    if (!formData.servico_id || !frequentesDoProfissional) return [];
+    const jaSelecionados = new Set(formData.sub_servicos.map(s => (typeof s === 'string' ? s : s.id)));
+    return (frequentesDoProfissional.combos[formData.servico_id] ?? [])
+      .map(c => servicosDoProfissional.find(s => s.id === c.servico_id))
+      .filter((s): s is Servico => Boolean(s) && s!.id !== formData.servico_id && !jaSelecionados.has(s!.id));
+  }, [formData.servico_id, formData.sub_servicos, frequentesDoProfissional, servicosDoProfissional]);
+
+  const selecionarServicoPrincipal = (servId: string) => {
+    const subsLimpas = formData.sub_servicos.filter(s => (typeof s === 'string' ? s : s.id) !== servId);
+    const novaDur = calcularDuracaoTotal(servId, subsLimpas);
+    setFormData(f => ({ ...f, servico_id: servId, sub_servicos: subsLimpas, duracao_min: String(novaDur) }));
+  };
+
+  const adicionarSubServico = (subId: string) => {
+    const novasubs = [...formData.sub_servicos.filter(s => (typeof s === 'string' ? s : s.id) !== ''), { id: subId, is_free: false }];
+    const novaDur = calcularDuracaoTotal(formData.servico_id, novasubs);
+    setFormData(f => ({ ...f, sub_servicos: novasubs, duracao_min: String(novaDur) }));
+  };
 
   // Horários disponíveis calculados cruzando Salão + Profissional + Agendamentos existentes (Titular ou Auxiliar)
   const { horariosDisponiveis, statusDiaInfo } = useMemo(() => {
@@ -5276,31 +5337,82 @@ function AgendaContent() {
                     </span>
                   )}
                 </label>
-                <select
-                  className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-2.5 text-sm text-foreground focus:outline-none focus:border-gold disabled:opacity-50"
-                  value={formData.servico_id}
-                  onChange={e => {
-                    const servId = e.target.value;
-                    const subsLimpas = formData.sub_servicos.filter(s => (typeof s === 'string' ? s : s.id) !== servId);
-                    const novaDur = calcularDuracaoTotal(servId, subsLimpas);
-                    setFormData(f => ({ ...f, servico_id: servId, sub_servicos: subsLimpas, duracao_min: String(novaDur) }));
-                  }}
-                  disabled={!formData.profissional_id}
-                  required
-                >
-                  <option value="">
-                    {!formData.profissional_id
-                      ? '← Selecione o profissional primeiro'
-                      : (servicosDoProfissional.length === 0
-                        ? 'Nenhum procedimento vinculado a este profissional'
-                        : 'Selecione o procedimento')}
-                  </option>
-                  {servicosDoProfissional.map(s => (
-                    <option key={s.id} value={s.id}>
-                      {s.nome} — R$ {s.preco} ({s.duracao_min} min)
-                    </option>
-                  ))}
-                </select>
+                {!formData.profissional_id ? (
+                  <p className="text-sm text-foreground/50 border border-[var(--border-subtle)] rounded-lg p-2.5">
+                    ← Selecione o profissional primeiro
+                  </p>
+                ) : servicosDoProfissional.length === 0 ? (
+                  <p className="text-sm text-foreground/50 border border-[var(--border-subtle)] rounded-lg p-2.5">
+                    Nenhum procedimento vinculado a este profissional
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {/* Acesso rápido: mais agendados deste profissional */}
+                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Serviços mais agendados">
+                      {servicosAcessoRapido.map(s => {
+                        const selecionado = formData.servico_id === s.id;
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => selecionarServicoPrincipal(s.id)}
+                            aria-pressed={selecionado}
+                            className={`px-2.5 py-1.5 rounded-full border text-xs font-semibold transition-colors ${selecionado
+                              ? 'bg-gold text-black border-gold'
+                              : 'bg-[var(--background)] text-foreground border-[var(--border-subtle)] hover:border-gold'}`}
+                          >
+                            {s.nome} · {s.duracao_min} min
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {/* Busca na lista completa */}
+                    <div className="relative">
+                      <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-foreground/40" />
+                      <input
+                        type="text"
+                        value={buscaServico}
+                        onChange={e => setBuscaServico(e.target.value)}
+                        placeholder="Buscar serviço (ex: mechas)"
+                        className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg py-2 pl-8 pr-2.5 text-sm text-foreground focus:outline-none focus:border-gold"
+                      />
+                    </div>
+                    <div className="max-h-52 overflow-y-auto border border-[var(--border-subtle)] rounded-lg" role="listbox" aria-label="Todos os serviços do profissional">
+                      {gruposServicos.length === 0 ? (
+                        <p className="text-xs text-foreground/50 p-2.5">Nenhum serviço encontrado para “{buscaServico}”.</p>
+                      ) : gruposServicos.map(grupo => (
+                        <div key={grupo.categoria}>
+                          <p className="sticky top-0 bg-foreground/5 backdrop-blur px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-foreground/50">
+                            {grupo.categoria}
+                          </p>
+                          {grupo.servicos.map(s => {
+                            const selecionado = formData.servico_id === s.id;
+                            return (
+                              <button
+                                key={s.id}
+                                type="button"
+                                role="option"
+                                aria-selected={selecionado}
+                                onClick={() => selecionarServicoPrincipal(s.id)}
+                                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left text-sm transition-colors ${selecionado
+                                  ? 'bg-gold/15 text-foreground font-semibold'
+                                  : 'text-foreground hover:bg-foreground/5'}`}
+                              >
+                                <span className="flex items-center gap-1.5 min-w-0">
+                                  {selecionado && <Check size={14} className="text-gold shrink-0" />}
+                                  <span className="truncate">{s.nome}</span>
+                                </span>
+                                <span className="text-xs text-foreground/60 font-mono shrink-0">
+                                  R$ {s.preco} ({s.duracao_min} min)
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Sub-serviços (Adicionais) filtrados pelo profissional selecionado */}
@@ -5312,6 +5424,21 @@ function AgendaContent() {
                       Apenas procedimentos de {profissionais.find(p => p.id === formData.profissional_id)?.nome || 'este profissional'}
                     </span>
                   </label>
+                  {combosDoServico.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 mb-2" role="group" aria-label="Adicionais frequentes">
+                      <span className="text-[11px] text-foreground/50 font-semibold">Costuma vir junto:</span>
+                      {combosDoServico.map(s => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => adicionarSubServico(s.id)}
+                          className="px-2.5 py-1.5 rounded-full border border-dashed border-gold/60 text-xs font-semibold text-foreground bg-[var(--background)] hover:border-gold transition-colors"
+                        >
+                          ＋ {s.nome} · {s.duracao_min} min
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <div className="flex flex-col gap-2">
                     {formData.sub_servicos.map((subItem, index) => {
                       const subId = typeof subItem === 'string' ? subItem : subItem.id;
