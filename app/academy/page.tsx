@@ -8,6 +8,7 @@ import { CursoCard, CursoCardProps } from '@/components/academy/CursoCard';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { motion, Variants } from 'framer-motion';
+import { limparMarkdown, normalizarWhatsapp, montarLinkWhatsapp } from '@/lib/academy-curso-publico';
 
 interface CursoVenda {
   id: string;
@@ -151,16 +152,6 @@ const stagger: Variants = {
   },
 };
 
-// Descrição pode vir com markdown do cadastro — na vitrine vai texto limpo.
-function limparMarkdown(texto?: string | null): string {
-  return String(texto || '')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .trim();
-}
 
 export default function AcademyPage() {
   const [enrolledMap, setEnrolledMap] = useState<Record<string, boolean>>({});
@@ -173,6 +164,9 @@ export default function AcademyPage() {
   
   // Cursos online (buscados diretamente do Supabase Client para simplificar a demo, mas ideal via API)
   const [onlineCursos, setOnlineCursos] = useState<any[]>([]);
+  // WhatsApp oficial do Studio: fonte configurável (loja_settings via
+  // API pública). Fallback documentado: número que a página já usava.
+  const [whatsappStudio, setWhatsappStudio] = useState<string>('5542991295941');
 
   useEffect(() => {
     (async () => {
@@ -192,6 +186,15 @@ export default function AcademyPage() {
       }
       
       try {
+        const resSettings = await fetch('/api/admin/loja/settings');
+        if (resSettings.ok) {
+          const settings = await resSettings.json();
+          const numero = normalizarWhatsapp(settings?.whatsapp_contato);
+          if (numero) setWhatsappStudio(numero);
+        }
+      } catch { /* mantém fallback */ }
+
+      try {
         const res = await fetch('/api/public/cursos-vip');
         if (res.ok) {
           const data = await res.json();
@@ -201,7 +204,7 @@ export default function AcademyPage() {
         // Fetch online courses from database
         const { data: onlineData } = await supabase
           .from('courses')
-          .select('id, title, description, thumbnail_url, price, current_price, original_price, stripe_payment_link, hotmart_link, status')
+          .select('id, slug, title, description, thumbnail_url, price, current_price, original_price, stripe_payment_link, hotmart_link, status')
           .eq('status', 'PUBLISHED');
         
         if (onlineData) {
@@ -259,6 +262,7 @@ export default function AcademyPage() {
     const mock = cursosVenda.find(m => normalize(m.title) === normalize(c.title));
     return {
       id: c.id,
+      slug: c.slug,
       title: c.title,
       description: limparMarkdown(c.description),
       thumbnail_url: c.thumbnail_url || (mock ? mock.thumbnail_url : null),
@@ -276,13 +280,8 @@ export default function AcademyPage() {
     };
   });
 
-  const cursosComStatus = [
-    ...vipMapped,
-    ...onlineMapped
-  ];
-
-  // Lista todos os cursos na mesma seção
-  const complementaresComStatus = cursosComStatus as any;
+  const cursosOnline = onlineMapped as any[];
+  const cursosPresenciais = vipMapped as any[];
 
   return (
     <div className="flex flex-col w-full bg-background text-foreground min-h-screen">
@@ -350,77 +349,86 @@ export default function AcademyPage() {
         </div>
       </section>
 
-      {/* Catalogo */}
+      {/* Catalogo: Online e Presencial em seções separadas */}
       <div id="catalogo" className="container mx-auto px-6 pt-24 pb-16">
-
-
-        {/* Todos os Cursos — grid responsivo separado */}
-        <motion.div
-          variants={stagger}
-          initial="initial"
-          whileInView="animate"
-          viewport={{ once: true }}
-          className="flex items-baseline justify-between mb-10"
-        >
-          <motion.div
-            variants={fadeInUp}
-            initial="initial"
-            whileInView="animate"
-            viewport={{ once: true, margin: "-100px" }}
-            transition={{ duration: 0.7, ease: [0.32, 0.72, 0, 1] }}
-          >
-            <span className="inline-block rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.2em] font-medium text-gold/80 bg-gold/5 mb-2">
-              Formação Completa
-            </span>
-            <h2 className="text-2xl font-serif font-bold text-gold mb-1">Todos os Cursos</h2>
-            <p className="text-sm text-foreground/70">Formação completa para transformar sua carreira</p>
-          </motion.div>
-        </motion.div>
-        {loading && complementaresComStatus.length === 0 && (
+        {loading && cursosOnline.length === 0 && cursosPresenciais.length === 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-8" aria-busy="true">
             {[1,2,3,4].map((i) => <div key={i} className="h-72 rounded-2xl bg-foreground/5 animate-pulse" />)}
           </div>
         )}
-        <motion.div
-          variants={stagger}
-          initial="initial"
-          whileInView="animate"
-          viewport={{ once: true }}
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-8"
-        >
-          {complementaresComStatus.map((c: any) => (
-            <motion.div
-              key={c.id}
-              variants={fadeInUp}
-              initial="initial"
-              whileInView="animate"
-              viewport={{ once: true, margin: "-100px" }}
-              transition={{ duration: 0.7, ease: [0.32, 0.72, 0, 1] }}
-            >
-              <CursoCard
-                curso={{
-                  id: c.id,
-                  title: c.title,
-                  description: limparMarkdown(c.description),
-                  thumbnail_url: c.thumbnail_url,
-                  price: c.price,
-                  original_price: c.original_price,
-                  current_price: c.current_price,
-                  stripe_payment_link: c.stripe_payment_link,
-                  hotmart_link: c.hotmart_link,
-                  isVip: c.isVip,
-                  schedules: c.schedules,
-                }}
-                isPurchasable={c.purchasable}
-                isEnrolled={c.enrolled}
-                onVipSelect={(curso) => {
-                  setSelectedVipCourse(c);
-                  setIsVipModalOpen(true);
-                }}
-              />
+
+        {cursosOnline.length > 0 && (
+          <section className="mb-16">
+            <span className="inline-block rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.2em] font-medium text-gold/80 bg-gold/5 mb-2">
+              Estude de onde estiver
+            </span>
+            <h2 className="text-2xl font-serif font-bold text-gold mb-1">Cursos Online</h2>
+            <p className="text-sm text-foreground/70 mb-10">Aulas gravadas para assistir no seu ritmo, com acesso após a matrícula</p>
+            <motion.div variants={stagger} initial="initial" whileInView="animate" viewport={{ once: true }} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-8">
+              {cursosOnline.map((c: any) => (
+                <motion.div key={c.id} variants={fadeInUp} initial="initial" whileInView="animate" viewport={{ once: true, margin: "-100px" }} transition={{ duration: 0.7, ease: [0.32, 0.72, 0, 1] }}>
+                  <CursoCard
+                    curso={{
+                      id: c.id,
+                      title: c.title,
+                      description: limparMarkdown(c.description),
+                      thumbnail_url: c.thumbnail_url,
+                      price: c.price,
+                      original_price: c.original_price,
+                      current_price: c.current_price,
+                      stripe_payment_link: c.stripe_payment_link,
+                      hotmart_link: c.hotmart_link,
+                      isVip: false,
+                      modalidade: 'online',
+                      hrefDetalhe: `/academy/curso/${c.slug || c.id}`,
+                      schedules: c.schedules,
+                    }}
+                    isPurchasable={c.purchasable}
+                    isEnrolled={c.enrolled}
+                  />
+                </motion.div>
+              ))}
             </motion.div>
-          ))}
-        </motion.div>
+          </section>
+        )}
+
+        {cursosPresenciais.length > 0 && (
+          <section>
+            <span className="inline-block rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.2em] font-medium text-gold/80 bg-gold/5 mb-2">
+              No Studio, com o Agnaldo
+            </span>
+            <h2 className="text-2xl font-serif font-bold text-gold mb-1">Cursos Presenciais</h2>
+            <p className="text-sm text-foreground/70 mb-10">Formação prática e VIP em Telêmaco Borba · PR — escolha a data ou fale com a gente</p>
+            <motion.div variants={stagger} initial="initial" whileInView="animate" viewport={{ once: true }} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-8">
+              {cursosPresenciais.map((c: any) => (
+                <motion.div key={c.id} variants={fadeInUp} initial="initial" whileInView="animate" viewport={{ once: true, margin: "-100px" }} transition={{ duration: 0.7, ease: [0.32, 0.72, 0, 1] }}>
+                  <CursoCard
+                    curso={{
+                      id: c.id,
+                      title: c.title,
+                      description: limparMarkdown(c.description),
+                      thumbnail_url: c.thumbnail_url,
+                      price: c.price,
+                      original_price: c.original_price,
+                      current_price: c.current_price,
+                      stripe_payment_link: c.stripe_payment_link,
+                      hotmart_link: c.hotmart_link,
+                      isVip: true,
+                      modalidade: 'presencial',
+                      schedules: c.schedules,
+                    }}
+                    isPurchasable={c.purchasable}
+                    isEnrolled={c.enrolled}
+                    onVipSelect={() => {
+                      setSelectedVipCourse(c);
+                      setIsVipModalOpen(true);
+                    }}
+                  />
+                </motion.div>
+              ))}
+            </motion.div>
+          </section>
+        )}
       </div>
 
       {/* Ficha do formador */}
@@ -470,7 +478,7 @@ export default function AcademyPage() {
               <div className="text-center p-6 bg-foreground/[0.02] rounded-lg border border-[var(--border-subtle)]">
                 <p className="text-foreground/80 text-sm font-medium mb-2">Nenhuma data com vagas abertas no momento.</p>
                 <a 
-                  href={`https://api.whatsapp.com/send?phone=5542991295941&text=${encodeURIComponent(`Olá! Tenho interesse em abrir uma turma para o curso VIP: ${selectedVipCourse?.title}. Podemos conversar?`)}`}
+                  href={montarLinkWhatsapp(whatsappStudio, `Olá! Tenho interesse em abrir uma turma para o curso VIP: ${selectedVipCourse?.title}. Podemos conversar?`)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 text-xs font-bold text-gold hover:text-gold-dim transition-colors"

@@ -1,6 +1,7 @@
 'use client';
 
-import { Check, ShoppingCart, Lock, PlayCircle, Clock } from 'lucide-react';
+import { Check, ShoppingCart, Lock, PlayCircle, Clock, MonitorPlay, MapPin, Eye } from 'lucide-react';
+import { montarLinkHotmart } from '@/lib/academy-curso-publico';
 import Link from 'next/link';
 import Image from 'next/image';
 
@@ -15,6 +16,10 @@ export type CursoCardProps = {
   stripe_payment_link?: string;
   hotmart_link?: string;
   isVip?: boolean;
+  /** Selo de modalidade na vitrine ("Online" / "Presencial"). Opcional: telas do aluno não passam. */
+  modalidade?: 'online' | 'presencial';
+  /** Página pública do curso (online): capa/título clicáveis e botão "Ver curso". */
+  hrefDetalhe?: string;
   schedules?: any;
   status?: string;
   is_published?: boolean;
@@ -55,7 +60,16 @@ export function CursoCard({ curso, isEnrolled = false, isPurchasable = false, on
     !isEnrolled &&
     isPurchasable &&
     (numPrice > 0 || Boolean(curso.hotmart_link) || Boolean(curso.stripe_payment_link));
-  const shouldShowPrice = canBuy && numPrice > 0;
+  // Vitrine pública: card online leva à página do curso (a compra é lá);
+  // presencial abre o modal de agendamento. Sem essas props (telas do
+  // aluno), o comportamento antigo permanece.
+  const temDetalhe = Boolean(curso.hrefDetalhe) && !hasAccess;
+  // Decisão do Anderson (2026-12-20): curso online sem link de compra
+  // (Hotmart/Stripe) fica "Em breve" — sem botão de WhatsApp e sem
+  // checkout interno. A página do curso continua acessível pelo card.
+  const emBreveOnline = temDetalhe && !montarLinkHotmart(curso.hotmart_link, curso.id) && !curso.stripe_payment_link;
+  const clicavelPresencial = curso.modalidade === 'presencial' && Boolean(onVipSelect) && !hasAccess;
+  const shouldShowPrice = canBuy && numPrice > 0 && !(Boolean(curso.hrefDetalhe) && !montarLinkHotmart(curso.hotmart_link, curso.id) && !curso.stripe_payment_link);
 
   const hasDiscount =
     shouldShowPrice &&
@@ -70,18 +84,18 @@ export function CursoCard({ curso, isEnrolled = false, isPurchasable = false, on
       return;
     }
 
-    if (curso.hotmart_link && curso.hotmart_link.trim()) {
-      const baseLink = curso.hotmart_link.trim();
-      const separator = baseLink.includes('?') ? '&' : '?';
-      const targetUrl = /[?&]sck=/i.test(baseLink)
-        ? baseLink
-        : `${baseLink}${separator}sck=${encodeURIComponent(curso.id)}`;
-      window.location.href = targetUrl;
+    const linkHotmart = montarLinkHotmart(curso.hotmart_link, curso.id);
+    if (linkHotmart) {
+      window.location.href = linkHotmart;
       return;
     }
 
     if (curso.stripe_payment_link) {
       window.location.href = curso.stripe_payment_link;
+    } else if (curso.hrefDetalhe) {
+      // Sem link de compra cadastrado: página do curso oferece contato
+      // no WhatsApp — nunca o checkout interno (tela de erro).
+      window.location.href = curso.hrefDetalhe;
     } else {
       window.location.href = `/academy/checkout/${curso.id}`;
     }
@@ -90,7 +104,19 @@ export function CursoCard({ curso, isEnrolled = false, isPurchasable = false, on
   return (
     <div className="group relative flex flex-col rounded-2xl bg-[var(--color-card)] text-foreground shadow-md border border-[var(--border-subtle)] transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl hover:border-gold/50 overflow-hidden">
       {/* Thumbnail */}
-      <div className="aspect-video relative overflow-hidden rounded-t-2xl bg-foreground/5">
+      <div
+        className={`aspect-video relative overflow-hidden rounded-t-2xl bg-foreground/5 ${temDetalhe || clicavelPresencial ? 'cursor-pointer' : ''}`}
+        onClick={clicavelPresencial ? () => onVipSelect?.(curso) : undefined}
+      >
+        {temDetalhe && (
+          <Link href={curso.hrefDetalhe!} aria-label={`Ver curso ${curso.title}`} className="absolute inset-0 z-10" />
+        )}
+        {curso.modalidade && (
+          <span className="absolute top-3 left-3 z-20 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/70 text-white text-[11px] font-bold backdrop-blur-sm">
+            {curso.modalidade === 'online' ? <MonitorPlay size={12} className="text-gold" /> : <MapPin size={12} className="text-gold" />}
+            {curso.modalidade === 'online' ? 'Online' : 'Presencial'}
+          </span>
+        )}
         {curso.thumbnail_url ? (
           <Image
             src={curso.thumbnail_url}
@@ -109,7 +135,7 @@ export function CursoCard({ curso, isEnrolled = false, isPurchasable = false, on
         {!hasAccess && (
           <div className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition-opacity duration-300 group-hover:opacity-100 backdrop-blur-[2px]">
             <span className="px-3 py-1.5 rounded-full bg-gold text-black text-xs font-bold shadow-lg flex items-center gap-1">
-              {canBuy ? <><Lock size={12} /> Matricular-se</> : 'Em Breve'}
+              {temDetalhe ? <><Eye size={12} /> Ver curso</> : canBuy ? <><Lock size={12} /> Matricular-se</> : 'Em Breve'}
             </span>
           </div>
         )}
@@ -117,11 +143,17 @@ export function CursoCard({ curso, isEnrolled = false, isPurchasable = false, on
 
       {/* Content */}
       <div className="p-4 sm:p-5 flex flex-col flex-1">
-        <h2 
-          className="text-base sm:text-lg font-bold text-foreground group-hover:text-gold transition-colors line-clamp-1 mb-1.5" 
+        <h2
+          className="text-base sm:text-lg font-bold text-foreground group-hover:text-gold transition-colors line-clamp-1 mb-1.5"
           title={curso.title}
         >
-          {curso.title}
+          {temDetalhe ? (
+            <Link href={curso.hrefDetalhe!}>{curso.title}</Link>
+          ) : clicavelPresencial ? (
+            <button type="button" className="text-left" onClick={() => onVipSelect?.(curso)}>{curso.title}</button>
+          ) : (
+            curso.title
+          )}
         </h2>
         
         <p className="text-xs sm:text-sm text-foreground/70 line-clamp-2 mb-3 flex-1 leading-relaxed">
@@ -149,7 +181,7 @@ export function CursoCard({ curso, isEnrolled = false, isPurchasable = false, on
               <Check className="w-3.5 h-3.5 shrink-0" />
               <span>Acesso liberado</span>
             </span>
-          ) : canBuy ? (
+          ) : canBuy && !emBreveOnline ? (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gold/15 text-gold font-bold border border-gold/30">
               <Lock className="w-3.5 h-3.5 shrink-0" />
               <span>Disponível para matrícula</span>
@@ -172,6 +204,23 @@ export function CursoCard({ curso, isEnrolled = false, isPurchasable = false, on
           >
             <PlayCircle size={16} />
             <span>Acessar curso</span>
+          </Link>
+        ) : emBreveOnline ? (
+          <button
+            type="button"
+            disabled
+            className="flex w-full py-2.5 rounded-xl bg-foreground/5 text-foreground/40 font-semibold text-xs border border-[var(--border-subtle)] items-center justify-center gap-1.5 cursor-not-allowed"
+          >
+            <Clock size={14} />
+            <span>Em breve</span>
+          </button>
+        ) : temDetalhe ? (
+          <Link
+            href={curso.hrefDetalhe!}
+            className="flex w-full py-2.5 rounded-xl bg-gold hover:bg-gold-dim text-black font-bold text-sm shadow-md items-center justify-center gap-2 transition-all duration-300"
+          >
+            <Eye size={16} />
+            <span>Ver curso</span>
           </Link>
         ) : canBuy ? (
           <button
