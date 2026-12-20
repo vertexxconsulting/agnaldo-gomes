@@ -11,8 +11,13 @@ import { normalizarWhatsapp } from '@/lib/academy-curso-publico';
  *
  * O parâmetro aceita slug ou id (links antigos e cards usam os dois).
  */
+// Só colunas comprovadas em produção (mesmo conjunto que a vitrine
+// app/academy/page.tsx seleciona ao vivo). duration_hours/level NÃO
+// existem em courses (nenhuma migração as cria; só código client as
+// pedia) — incluí-las fazia o PostgREST recusar a query inteira e a
+// rota respondia 500 para todo curso. Vão como null na resposta.
 const COLUNAS_CURSO =
-  'id, slug, title, description, thumbnail_url, price, current_price, original_price, hotmart_link, duration_hours, level';
+  'id, slug, title, description, thumbnail_url, price, current_price, original_price, hotmart_link';
 
 export async function GET(_req: Request, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
@@ -52,7 +57,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ slug: s
 
     return NextResponse.json(
       {
-        curso,
+        curso: { ...curso, duration_hours: null, level: null },
         modulos: grade,
         whatsapp_contato: normalizarWhatsapp(loja?.whatsapp_contato),
       },
