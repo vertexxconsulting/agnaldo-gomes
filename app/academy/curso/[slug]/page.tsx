@@ -2,231 +2,319 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { supabase } from '@/lib/supabase';
+import Image from 'next/image';
 import { useParams } from 'next/navigation';
+import { ArrowLeft, Check, ChevronDown, Clock, Lock, MonitorPlay, PlayCircle, ShoppingCart } from 'lucide-react';
+import { limparMarkdown, montarLinkHotmart } from '@/lib/academy-curso-publico';
 
-interface Lesson {
+/**
+ * Página pública do curso online (vitrine) — também é a página que o
+ * aluno matriculado abre: visitante vê capa/descrição/grade/preço e o
+ * botão de compra; matriculado vê progresso e "Acessar curso".
+ * Curso sem hotmart_link fica "Em breve" (decisão do Anderson,
+ * 2026-12-20): sem WhatsApp e sem checkout interno.
+ */
+
+interface AulaGrade {
   id: string;
   title: string;
-  duration_minutes: number;
-  status: 'completed' | 'current' | 'locked';
+  duration_minutes: number | null;
 }
 
-interface Module {
+interface ModuloGrade {
   id: string;
   title: string;
-  lessons: Lesson[];
+  aulas: AulaGrade[];
 }
 
-interface Course {
+interface CursoPublico {
   id: string;
+  slug: string | null;
   title: string;
-  description: string;
-  thumbnail_url: string;
-  progress: number;
+  description: string | null;
+  thumbnail_url: string | null;
+  price: number | null;
+  current_price: number | null;
+  original_price: number | null;
+  hotmart_link: string | null;
+  duration_hours: number | null;
+  level: string | null;
 }
 
-export default function CoursePage() {
+const formatPrice = (val?: number | null) =>
+  typeof val === 'number'
+    ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val)
+    : null;
+
+export default function CursoOnlinePage() {
   const params = useParams();
-  const slug = params.slug as string;
-  
-  const [course, setCourse] = useState<Course | null>(null);
-  const [modules, setModules] = useState<Module[]>([]);
-  const [expandedModules, setExpandedModules] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
+  const slug = String(params.slug || '');
+
+  const [curso, setCurso] = useState<CursoPublico | null>(null);
+  const [modulos, setModulos] = useState<ModuloGrade[]>([]);
+  const [matriculado, setMatriculado] = useState(false);
+  const [aulasConcluidas, setAulasConcluidas] = useState<Set<string>>(new Set());
+  const [expandidos, setExpandidos] = useState<Set<string>>(new Set());
+  const [estado, setEstado] = useState<'carregando' | 'ok' | 'nao-encontrado' | 'erro'>('carregando');
 
   useEffect(() => {
-    async function loadCourseData() {
-      setLoading(true);
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) {
-        setLoading(false);
-        return;
+    let cancelado = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/public/curso-online/${encodeURIComponent(slug)}`);
+        if (res.status === 404) {
+          if (!cancelado) setEstado('nao-encontrado');
+          return;
+        }
+        if (!res.ok) throw new Error('falha');
+        const data = await res.json();
+        if (cancelado) return;
+        setCurso(data.curso);
+        setModulos(data.modulos || []);
+        setExpandidos(new Set((data.modulos || []).slice(0, 1).map((m: ModuloGrade) => m.id)));
+        setEstado('ok');
+
+        // Matrícula/progresso só se houver sessão (visitante não precisa).
+        try {
+          const { supabase } = await import('@/lib/supabase/client');
+          const { data: userData } = await supabase.auth.getUser();
+          if (!userData?.user || cancelado) return;
+          const { data: enrollment } = await supabase
+            .from('course_enrollments')
+            .select('course_id, status')
+            .eq('user_id', userData.user.id)
+            .eq('course_id', data.curso.id)
+            .maybeSingle();
+          const statusOk = !enrollment?.status || ['ACTIVE', 'active', 'ENROLLED', 'enrolled'].includes(enrollment.status);
+          if (enrollment && statusOk && !cancelado) {
+            setMatriculado(true);
+            const { data: progress } = await supabase
+              .from('lesson_progress')
+              .select('lesson_id')
+              .eq('user_id', userData.user.id)
+              .eq('completed', true);
+            if (!cancelado) {
+              setAulasConcluidas(new Set((progress || []).map((p: { lesson_id: string }) => p.lesson_id)));
+            }
+          }
+        } catch {
+          /* sem sessão: segue como visitante */
+        }
+      } catch {
+        if (!cancelado) setEstado('erro');
       }
-
-      // 1. Fetch Course Details
-      const { data: courseData, error: courseError } = await supabase
-        .from('courses')
-        .select('id, title, description, thumbnail_url, price, current_price, original_price, duration_hours, level, slug, status')
-        .eq('slug', slug)
-        .eq('status', 'PUBLISHED')
-        .single();
-
-      if (courseError || !courseData) {
-        console.error('Course not found:', courseError);
-        setLoading(false);
-        return;
-      }
-
-      // 2. Fetch Progress for this course
-      const { data: progressData } = await supabase
-        .from('lesson_progress')
-        .select('lesson_id')
-        .eq('user_id', user.id)
-        .eq('completed', true);
-
-      const completedLessonsIds = progressData?.map((p: { lesson_id: string }) => p.lesson_id) || [];
-
-      // 3. Fetch Modules and Lessons
-      const { data: modulesData } = await supabase
-        .from('modules')
-        .select(`
-          id, 
-          title, 
-          order_index,
-          lessons (
-            id, 
-            title, 
-            duration_minutes, 
-            order_index
-          )
-        `)
-        .eq('course_id', courseData.id)
-        .order('order_index', { ascending: true });
-
-      if (modulesData) {
-        const formattedModules: Module[] = modulesData.map((m: { id: string; title: string; lessons: { id: string; title: string; duration_minutes: number; order_index: number }[] }) => ({
-          id: m.id,
-          title: m.title,
-          lessons: m.lessons.map((l) => {
-            const isCompleted = completedLessonsIds.includes(l.id);
-            return {
-              ...l,
-              duration_minutes: l.duration_minutes,
-              status: isCompleted ? 'completed' : 'locked' as Lesson['status']
-            };
-          }).sort((a, b) => a.order_index - b.order_index)
-        }));
-        setModules(formattedModules);
-        
-        // Calculate total progress
-        const totalLessons = modulesData.reduce((acc: number, m: any) => acc + m.lessons.length, 0);
-        const progressPct = totalLessons > 0 ? Math.round((completedLessonsIds.length / totalLessons) * 100) : 0;
-        
-        setCourse({
-          id: courseData.id,
-          title: courseData.title,
-          description: courseData.description,
-          thumbnail_url: courseData.thumbnail_url,
-          progress: progressPct
-        });
-      }
-
-      setLoading(false);
-    }
-    loadCourseData();
+    })();
+    return () => {
+      cancelado = true;
+    };
   }, [slug]);
 
-  const toggleModule = (id: string) => {
-    setExpandedModules(prev => 
-      prev.includes(id) ? prev.filter(m => m !== id) : [...prev, id]
-    );
-  };
-
-  if (loading) {
+  if (estado === 'carregando') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-foreground">
-        <div className="w-12 h-12 border-4 border-[#B8860B] border-t-transparent rounded-full animate-spin" />
+      <div className="min-h-[60vh] flex items-center justify-center" aria-busy="true">
+        <div className="w-12 h-12 border-4 border-gold border-t-transparent rounded-full animate-spin" />
       </div>
     );
   }
 
-  if (!course) return <div className="text-foreground text-center py-20">Curso não encontrado.</div>;
+  if (estado !== 'ok' || !curso) {
+    return (
+      <div className="container mx-auto px-6 py-24 text-center">
+        <h1 className="text-2xl font-serif font-bold text-gold mb-3">
+          {estado === 'nao-encontrado' ? 'Curso não encontrado' : 'Algo deu errado'}
+        </h1>
+        <p className="text-sm text-foreground/70 mb-8">
+          {estado === 'nao-encontrado'
+            ? 'Este curso não está disponível no momento.'
+            : 'Não conseguimos carregar o curso agora. Tente novamente em alguns instantes.'}
+        </p>
+        <Link href="/academy" className="inline-flex items-center gap-2 bg-gold text-black px-6 py-3 rounded-xl font-bold text-sm hover:bg-gold-dim transition-colors">
+          <ArrowLeft size={16} /> Ver todos os cursos
+        </Link>
+      </div>
+    );
+  }
+
+  const linkHotmart = montarLinkHotmart(curso.hotmart_link, curso.id);
+  const precoAtual = curso.current_price ?? curso.price;
+  const precoTexto = formatPrice(precoAtual);
+  const precoOriginalTexto =
+    curso.original_price && precoAtual && curso.original_price > precoAtual
+      ? formatPrice(curso.original_price)
+      : null;
+  const totalAulas = modulos.reduce((acc, m) => acc + m.aulas.length, 0);
+  const concluidasNoCurso = modulos.reduce(
+    (acc, m) => acc + m.aulas.filter((a) => aulasConcluidas.has(a.id)).length,
+    0
+  );
+  const progresso = totalAulas > 0 ? Math.round((concluidasNoCurso / totalAulas) * 100) : 0;
+  const descricao = limparMarkdown(curso.description);
+
+  const toggleModulo = (id: string) =>
+    setExpandidos((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const cta = matriculado ? (
+    <Link
+      href={`/aluno/cursos/${curso.id}`}
+      className="flex w-full py-3.5 rounded-xl bg-gold hover:bg-gold-dim text-black font-bold text-sm shadow-md items-center justify-center gap-2 transition-all"
+    >
+      <PlayCircle size={18} /> Acessar curso
+    </Link>
+  ) : linkHotmart ? (
+    <a
+      href={linkHotmart}
+      className="flex w-full py-3.5 rounded-xl bg-gold hover:bg-gold-dim text-black font-bold text-sm shadow-md items-center justify-center gap-2 transition-all"
+    >
+      <ShoppingCart size={18} /> Comprar na Hotmart
+    </a>
+  ) : (
+    <button
+      type="button"
+      disabled
+      className="flex w-full py-3.5 rounded-xl bg-foreground/5 text-foreground/40 font-semibold text-sm border border-[var(--border-subtle)] items-center justify-center gap-2 cursor-not-allowed"
+    >
+      <Clock size={16} /> Em breve
+    </button>
+  );
 
   return (
-    <div className="pb-20 px-4 sm:px-8 max-w-5xl mx-auto">
-      <div className="relative w-full h-[300px] rounded-3xl overflow-hidden my-6 group">
-        <img src={course.thumbnail_url || 'https://via.placeholder.com/1200x300'} alt={course.title} className="w-full h-full object-cover" />
-        <div className="absolute inset-0 bg-gradient-to-t from-foreground via-foreground/40 to-transparent" />
-        <div className="absolute bottom-0 left-0 p-8 w-full">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
-            <div>
-              <h1 className="text-3xl sm:text-5xl font-bold mb-2">{course.title}</h1>
-              <p className="text-foreground/50 text-sm sm:text-base max-w-2xl line-clamp-2">{course.description}</p>
+    <div className="container mx-auto px-6 py-10 pb-20 max-w-6xl">
+      <Link href="/academy" className="inline-flex items-center gap-2 text-sm text-foreground/70 hover:text-gold transition-colors mb-6">
+        <ArrowLeft size={16} /> Todos os cursos
+      </Link>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-10">
+        <div className="lg:col-span-2">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gold/15 text-gold text-xs font-bold border border-gold/30 mb-4">
+            <MonitorPlay size={13} /> Curso Online
+          </span>
+          <h1 className="text-3xl sm:text-4xl font-serif font-bold mb-4">{curso.title}</h1>
+          {descricao && (
+            <div className="space-y-3 text-foreground/80 leading-relaxed mb-8">
+              {descricao.split(/\n{2,}/).map((paragrafo, i) => (
+                <p key={i}>{paragrafo}</p>
+              ))}
             </div>
-            <div className="flex flex-col items-end gap-3">
-              <div className="flex items-center gap-3 text-sm font-medium">
-                <span className="text-foreground/60">Progresso: {course.progress}%</span>
-                <div className="w-32 h-2 bg-white/20 rounded-full overflow-hidden">
-                  <div className="h-full bg-[#B8860B]" style={{ width: `${course.progress}%` }} />
-                </div>
-              </div>
-              <Link 
-                href={`/academy/aula/${modules[0]?.lessons[0]?.id}`} 
-                className="bg-[#B8860B] text-black px-6 py-2 rounded-full font-bold hover:bg-white transition-all"
-              >
-                Continuar Assistindo
-              </Link>
-            </div>
-          </div>
-        </div>
-      </div>
+          )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-12 mt-12">
-        <div className="lg:col-span-2 space-y-6">
-          <h2 className="text-2xl font-bold flex items-center gap-2 mb-6">
-            <span className="w-1 h-6 bg-[#B8860B] rounded-full" />
-            Conteúdo do Curso
-          </h2>
-
-          {modules.map((module) => (
-            <div key={module.id} className="border border-white/10 rounded-2xl overflow-hidden bg-white/[0.02]">
-              <button 
-                onClick={() => toggleModule(module.id)}
-                className="w-full px-6 py-4 flex items-center justify-between hover:bg-white/[0.05] transition-colors"
-              >
-                <div className="flex items-center gap-4">
-                  <span className={`transition-transform duration-300 ${expandedModules.includes(module.id) ? 'rotate-90' : ''}`}>
-                    ▶
-                  </span>
-                  <span className="font-bold text-lg">{module.title}</span>
-                </div>
-                <span className="text-xs text-gray-500">{module.lessons.length} aulas</span>
-              </button>
-
-              {expandedModules.includes(module.id) && (
-                <div className="px-6 pb-4 space-y-2">
-                  {module.lessons.map((lesson) => (
-                    <Link 
-                      key={lesson.id} 
-                      href={`/academy/aula/${lesson.id}`}
-                      className={`flex items-center justify-between p-3 rounded-xl transition-all ${
-                        lesson.status === 'current' ? 'bg-[#B8860B]/10 border border-[#B8860B]/30' : 'hover:bg-white/[0.05] border border-transparent'
-                      }`}
+          {modulos.length > 0 && (
+            <>
+              <h2 className="text-xl font-bold flex items-center gap-2 mb-4">
+                <span className="w-1 h-6 bg-gold rounded-full" />
+                Conteúdo do curso
+                <span className="text-xs font-normal text-foreground/50">
+                  {modulos.length} {modulos.length === 1 ? 'módulo' : 'módulos'} · {totalAulas} {totalAulas === 1 ? 'aula' : 'aulas'}
+                </span>
+              </h2>
+              <div className="space-y-3">
+                {modulos.map((modulo) => (
+                  <div key={modulo.id} className="border border-[var(--border-subtle)] rounded-2xl overflow-hidden bg-[var(--color-card)]">
+                    <button
+                      type="button"
+                      onClick={() => toggleModulo(modulo.id)}
+                      className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left hover:bg-foreground/[0.03] transition-colors"
+                      aria-expanded={expandidos.has(modulo.id)}
                     >
-                      <div className="flex items-center gap-4">
-                        <span className="text-sm">
-                          {lesson.status === 'completed' ? '✅' : '🔒'}
-                        </span>
-                        <span className={`text-sm ${lesson.status === 'current' ? 'text-[#B8860B] font-bold' : 'text-foreground/50'}`}>
-                          {lesson.title}
-                        </span>
-                      </div>
-                      <span className="text-xs text-gray-500">{lesson.duration_minutes} min</span>
-                    </Link>
-                  ))}
+                      <span className="font-bold">{modulo.title}</span>
+                      <span className="flex items-center gap-2 text-xs text-foreground/50 shrink-0">
+                        {modulo.aulas.length} {modulo.aulas.length === 1 ? 'aula' : 'aulas'}
+                        <ChevronDown size={16} className={`transition-transform ${expandidos.has(modulo.id) ? 'rotate-180' : ''}`} />
+                      </span>
+                    </button>
+                    {expandidos.has(modulo.id) && (
+                      <ul className="px-5 pb-4 space-y-1">
+                        {modulo.aulas.map((aula) => {
+                          const concluida = matriculado && aulasConcluidas.has(aula.id);
+                          const conteudo = (
+                            <>
+                              <span className="flex items-center gap-3 min-w-0">
+                                {concluida ? (
+                                  <Check size={15} className="text-emerald-600 shrink-0" />
+                                ) : matriculado ? (
+                                  <PlayCircle size={15} className="text-gold shrink-0" />
+                                ) : (
+                                  <Lock size={14} className="text-foreground/40 shrink-0" />
+                                )}
+                                <span className="truncate">{aula.title}</span>
+                              </span>
+                              {aula.duration_minutes ? (
+                                <span className="text-xs text-foreground/50 shrink-0">{aula.duration_minutes} min</span>
+                              ) : null}
+                            </>
+                          );
+                          return (
+                            <li key={aula.id}>
+                              {matriculado ? (
+                                <Link
+                                  href={`/aluno/cursos/${curso.id}/aulas/${aula.id}`}
+                                  className="flex items-center justify-between gap-4 p-2.5 rounded-lg text-sm hover:bg-gold/10 transition-colors"
+                                >
+                                  {conteudo}
+                                </Link>
+                              ) : (
+                                <div className="flex items-center justify-between gap-4 p-2.5 rounded-lg text-sm text-foreground/70">
+                                  {conteudo}
+                                </div>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+
+        <aside className="lg:col-span-1">
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--color-card)] shadow-md overflow-hidden lg:sticky lg:top-24">
+            {curso.thumbnail_url && (
+              <div className="aspect-video relative bg-foreground/5">
+                <Image src={curso.thumbnail_url} alt={curso.title} fill sizes="(max-width: 1024px) 100vw, 33vw" className="object-cover" />
+              </div>
+            )}
+            <div className="p-5">
+              {matriculado ? (
+                <div className="mb-4">
+                  <div className="flex items-center justify-between text-xs text-foreground/60 mb-1.5">
+                    <span>Seu progresso</span>
+                    <span className="font-bold text-gold">{progresso}%</span>
+                  </div>
+                  <div className="h-2 bg-foreground/10 rounded-full overflow-hidden">
+                    <div className="h-full bg-gold transition-all" style={{ width: `${progresso}%` }} />
+                  </div>
                 </div>
+              ) : linkHotmart && precoTexto ? (
+                <div className="flex items-baseline gap-2 mb-4">
+                  {precoOriginalTexto && <span className="text-sm text-foreground/40 line-through">{precoOriginalTexto}</span>}
+                  <span className="text-2xl font-extrabold font-serif text-gold">{precoTexto}</span>
+                </div>
+              ) : null}
+              {cta}
+              <p className="text-xs text-foreground/60 text-center mt-3">
+                {matriculado
+                  ? 'Você já tem acesso a este curso.'
+                  : linkHotmart
+                    ? 'Pagamento seguro pela Hotmart. O acesso é liberado após a confirmação.'
+                    : 'Este curso estará disponível em breve.'}
+              </p>
+              {(curso.duration_hours || curso.level) && (
+                <ul className="text-xs text-foreground/70 space-y-1.5 mt-4 pt-4 border-t border-[var(--border-subtle)]">
+                  {curso.duration_hours ? <li>Carga horária: {curso.duration_hours}h</li> : null}
+                  {curso.level ? <li>Nível: {curso.level}</li> : null}
+                  <li>Assista no seu ritmo, de onde estiver</li>
+                </ul>
               )}
             </div>
-          ))}
-        </div>
-
-        <div className="space-y-8">
-          <div className="p-6 rounded-3xl bg-white/[0.03] border border-white/10">
-            <h3 className="font-bold text-lg mb-4">Recursos Adicionais</h3>
-            <div className="space-y-3">
-              <button className="w-full text-left p-3 rounded-xl bg-white/5 hover:bg-white/10 transition-all text-sm flex items-center gap-3">
-                <span>📄</span> Material de Apoio (PDF)
-              </button>
-              <button className="w-full text-left p-3 rounded-xl bg-white/5 hover:bg-white/10 transition-all text-sm flex items-center gap-3">
-                <span>💬</span> Fórum da Turma
-              </button>
-              <button className="w-full text-left p-3 rounded-xl bg-white/5 hover:bg-white/10 transition-all text-sm flex items-center gap-3">
-                <span>🎓</span> Emitir Certificado
-              </button>
-            </div>
           </div>
-        </div>
+        </aside>
       </div>
     </div>
   );
