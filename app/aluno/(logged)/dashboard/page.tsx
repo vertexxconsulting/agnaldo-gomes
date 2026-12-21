@@ -24,7 +24,7 @@ export default function AlunoDashboardPage() {
       setLoading(true);
       try {
         const [coursesRes, progressoData, configData] = await Promise.all([
-          supabase.from('courses').select('id, title, description, thumbnail_url, price, original_price, current_price, status, is_published').order('created_at', { ascending: false }),
+          supabase.from('courses').select('id, title, slug, description, thumbnail_url, price, original_price, current_price, status, is_published, hotmart_link, stripe_payment_link').order('created_at', { ascending: false }),
           getProgressoAluno(),
           supabase.from('academy_settings').select('welcome_video_url').eq('id', 1).single()
         ]);
@@ -65,6 +65,9 @@ export default function AlunoDashboardPage() {
             current_price: c.current_price,
             status: c.status,
             is_published: c.is_published,
+            hotmart_link: c.hotmart_link,
+            stripe_payment_link: c.stripe_payment_link,
+            hrefDetalhe: c.slug ? `/academy/curso/${c.slug}` : undefined,
             duracaoHoras: c.duration_hours || 0,
             totalAulas: 0,
             nivel: c.level || 'Iniciante',
