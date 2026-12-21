@@ -290,7 +290,7 @@ export default function AlunoDashboardPage() {
               const enrolled = hasAccess(c.id);
               const isPublished = c.status ? c.status === 'PUBLISHED' : (c.is_published ?? (c.status !== 'DRAFT'));
               const numPrice = typeof c.price === 'number' ? c.price : parseFloat(String(c.price || '0'));
-              const hasPaymentOption = Boolean(c.stripe_payment_link) || numPrice > 0;
+              const hasPaymentOption = Boolean(c.hotmart_link) || Boolean(c.stripe_payment_link) || numPrice > 0;
               const purchasable = !enrolled && isPublished && hasPaymentOption;
 
               return (
@@ -306,6 +306,9 @@ export default function AlunoDashboardPage() {
                     current_price: c.current_price,
                             status: c.status,
                     is_published: c.is_published,
+                    hotmart_link: c.hotmart_link,
+                    stripe_payment_link: c.stripe_payment_link,
+                    hrefDetalhe: c.hrefDetalhe,
                   }}
                   isEnrolled={enrolled}
                   isPurchasable={purchasable}
@@ -324,7 +327,7 @@ export default function AlunoDashboardPage() {
                 const enrolled = hasAccess(c.id);
                 const isPublished = c.status ? c.status === 'PUBLISHED' : (c.is_published ?? (c.status !== 'DRAFT'));
                 const numPrice = typeof c.price === 'number' ? c.price : parseFloat(String(c.price || '0'));
-                const hasPaymentOption = Boolean(c.stripe_payment_link) || numPrice > 0;
+                const hasPaymentOption = Boolean(c.hotmart_link) || Boolean(c.stripe_payment_link) || numPrice > 0;
                 const purchasable = !enrolled && isPublished && hasPaymentOption;
 
                 return (
@@ -340,6 +343,9 @@ export default function AlunoDashboardPage() {
                       current_price: c.current_price,
                                 status: c.status,
                       is_published: c.is_published,
+                      hotmart_link: c.hotmart_link,
+                      stripe_payment_link: c.stripe_payment_link,
+                      hrefDetalhe: c.hrefDetalhe,
                     }}
                     isEnrolled={enrolled}
                     isPurchasable={purchasable}
