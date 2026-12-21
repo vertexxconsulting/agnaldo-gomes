@@ -82,7 +82,8 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     if (title !== undefined) payload.title = String(title).trim();
     if (description !== undefined) payload.description = description;
     if (thumbnail_url !== undefined) payload.thumbnail_url = thumbnail_url;
-    if (duration_hours !== undefined) payload.duration_hours = Number(duration_hours) || 0;
+    // duration_hours nao existe em courses: ignorar para nao derrubar o update inteiro.
+    void duration_hours;
     if (tags !== undefined) payload.tags = Array.isArray(tags) ? tags : [];
     if (stripe_payment_link !== undefined) payload.stripe_payment_link = stripe_payment_link;
     if (price !== undefined) payload.price = Number(price) || 0;
@@ -123,6 +124,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       delete safePayload.hotmart_offer_id;
       delete safePayload.current_price;
       delete safePayload.original_price;
+      delete safePayload.duration_hours;
 
       const retry = await auth.supabase!
         .from('courses')

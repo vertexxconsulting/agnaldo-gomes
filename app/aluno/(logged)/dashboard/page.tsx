@@ -24,7 +24,7 @@ export default function AlunoDashboardPage() {
       setLoading(true);
       try {
         const [coursesRes, progressoData, configData] = await Promise.all([
-          supabase.from('courses').select('id, title, description, thumbnail_url, price, original_price, current_price, status, is_published, duration_hours, level').order('created_at', { ascending: false }),
+          supabase.from('courses').select('id, title, description, thumbnail_url, price, original_price, current_price, status, is_published').order('created_at', { ascending: false }),
           getProgressoAluno(),
           supabase.from('academy_settings').select('welcome_video_url').eq('id', 1).single()
         ]);
