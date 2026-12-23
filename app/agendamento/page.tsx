@@ -783,128 +783,6 @@ export default function AgendamentoPage() {
                       autoFocus={clienteReconhecido === null}
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-bold text-foreground/70 mb-1.5">E-mail (opcional)</label>
-                    <input
-                      type="email"
-                      value={formData.email}
-                      onChange={e => handleInputChange('email', e.target.value)}
-                      placeholder="seu@email.com"
-                      className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-3 text-sm text-foreground focus:outline-none focus:border-gold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-foreground/70 mb-1.5">CPF (opcional para NF)</label>
-                    <input
-                      type="text"
-                      value={formData.cpf}
-                      onChange={e => handleInputChange('cpf', e.target.value)}
-                      placeholder="000.000.000-00"
-                      className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-3 text-sm text-foreground focus:outline-none focus:border-gold"
-                    />
-                  </div>
-                  {/* Seção de Endereço Detalhado: CEP, Rua, Número, Bairro, Cidade, Complemento */}
-                  <div className="md:col-span-2 pt-2 border-t border-[var(--border-subtle)]">
-                    <span className="text-xs uppercase font-bold tracking-wider text-foreground flex items-center gap-1.5 mb-3">
-                      <MapPin size={14} className="text-foreground" /> Endereço (opcional)
-                    </span>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                      {/* CEP com Busca Automática */}
-                      <div className="sm:col-span-4">
-                        <label className="block text-xs text-foreground/70 mb-1.5 font-bold flex items-center justify-between">
-                          <span>CEP</span>
-                          {buscandoCepAgendamento && <span className="text-[10px] text-gold font-normal animate-pulse">Buscando...</span>}
-                        </label>
-                        <input 
-                          type="text" 
-                          placeholder="00000-000"
-                          value={formData.cep}
-                          maxLength={9}
-                          onChange={(e) => {
-                            const raw = e.target.value.replace(/\D/g, '').slice(0, 8);
-                            const formatted = raw.length > 5 ? `${raw.slice(0, 5)}-${raw.slice(5)}` : raw;
-                            handleAddressChange('cep', formatted);
-                            if (raw.length === 8) {
-                              buscarCep(raw);
-                            }
-                          }}
-                          className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-3 text-sm text-foreground focus:outline-none focus:border-gold font-mono" 
-                        />
-                      </div>
-
-                      {/* Rua / Logradouro */}
-                      <div className="sm:col-span-8">
-                        <label className="block text-xs text-foreground/70 mb-1.5 font-bold">
-                          Rua / Logradouro
-                        </label>
-                        <input
-                          type="text"
-                          placeholder="Ex: Rua João Siqueira Filho"
-                          value={formData.rua}
-                          onChange={(e) => handleAddressChange('rua', e.target.value)}
-                          className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-3 text-sm text-foreground focus:outline-none focus:border-gold"
-                        />
-                      </div>
-
-                      {/* Número */}
-                      <div className="sm:col-span-4">
-                        <label className="block text-xs text-foreground/70 mb-1.5 font-bold">
-                          Número
-                        </label>
-                        <input
-                          ref={numeroAgendamentoRef}
-                          type="text"
-                          placeholder="Ex: 120 ou S/N"
-                          value={formData.numero}
-                          onChange={(e) => handleAddressChange('numero', e.target.value)}
-                          className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-3 text-sm text-foreground focus:outline-none focus:border-gold font-mono"
-                        />
-                      </div>
-
-                      {/* Complemento */}
-                      <div className="sm:col-span-8">
-                        <label className="block text-xs text-foreground/70 mb-1.5 font-bold">
-                          Complemento <span className="text-foreground/40 font-normal">(opcional)</span>
-                        </label>
-                        <input
-                          type="text"
-                          placeholder="Ex: Apto 102 / Bloco B"
-                          value={formData.complemento}
-                          onChange={(e) => handleAddressChange('complemento', e.target.value)}
-                          className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-3 text-sm text-foreground focus:outline-none focus:border-gold"
-                        />
-                      </div>
-
-                      {/* Bairro */}
-                      <div className="sm:col-span-6">
-                        <label className="block text-xs text-foreground/70 mb-1.5 font-bold">
-                          Bairro
-                        </label>
-                        <input
-                          type="text"
-                          placeholder="Ex: Socomim"
-                          value={formData.bairro}
-                          onChange={(e) => handleAddressChange('bairro', e.target.value)}
-                          className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-3 text-sm text-foreground focus:outline-none focus:border-gold"
-                        />
-                      </div>
-
-                      {/* Cidade */}
-                      <div className="sm:col-span-6">
-                        <label className="block text-xs text-foreground/70 mb-1.5 font-bold">
-                          Cidade / UF
-                        </label>
-                        <input
-                          type="text"
-                          placeholder="Ex: Telêmaco Borba - PR"
-                          value={formData.cidade}
-                          onChange={(e) => handleAddressChange('cidade', e.target.value)}
-                          className="w-full bg-[var(--background)] border border-[var(--border-subtle)] rounded-lg p-3 text-sm text-foreground focus:outline-none focus:border-gold"
-                        />
-                      </div>
-                    </div>
-                  </div>
                   </>)}
                   <div className="md:col-span-2">
                     <Button 
@@ -1092,9 +970,6 @@ export default function AgendamentoPage() {
                               </h3>
                               <span className="text-[11px] text-foreground/50 block mt-0.5">{servico.categoria}</span>
                             </div>
-                            <div className="text-right shrink-0">
-                              <span className="text-[11px] text-foreground/50 block">{servico.duracao_min} min</span>
-                            </div>
                           </div>
                         );
                       })}
@@ -1261,12 +1136,6 @@ export default function AgendamentoPage() {
                 <div className="flex justify-between py-1.5 border-b border-[var(--border-subtle)]">
                   <span className="text-foreground/60">Data & Hora:</span>
                   <span className="font-semibold text-amber-600 text-xs text-right leading-tight">A definir pela secretaria</span>
-                </div>
-                <div className="flex justify-between py-1.5 text-base">
-                  <span className="font-bold text-foreground">Valor:</span>
-                  <span className="font-extrabold text-gold text-right">
-                    Consulte a secretaria
-                  </span>
                 </div>
               </div>
 
