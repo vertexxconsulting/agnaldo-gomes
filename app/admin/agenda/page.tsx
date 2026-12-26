@@ -5347,8 +5347,8 @@ function AgendaContent() {
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {/* Acesso rápido: mais agendados deste profissional */}
-                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Serviços mais agendados">
+                    {/* Acesso rápido: nomeados pela secretária, depois os mais agendados */}
+                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Serviços de acesso rápido">
                       {servicosAcessoRapido.map(s => {
                         const selecionado = formData.servico_id === s.id;
                         return (
@@ -5522,6 +5522,25 @@ function AgendaContent() {
                     <span>Tempo Exato (Minutos) *</span>
                     <span className="text-[11px] font-normal text-gold font-mono">Pode ser ajustado</span>
                   </label>
+                  {/* Tempos rápidos (pedido da secretária); o campo livre continua valendo */}
+                  <div className="flex flex-wrap gap-1.5 mb-2" role="group" aria-label="Tempos rápidos">
+                    {[15, 30, 45, 60].map(min => {
+                      const selecionado = formData.duracao_min !== '' && parseInt(formData.duracao_min) === min;
+                      return (
+                        <button
+                          key={min}
+                          type="button"
+                          onClick={() => setFormData(f => ({ ...f, duracao_min: String(min) }))}
+                          aria-pressed={selecionado}
+                          className={`px-2.5 py-1.5 rounded-full border text-xs font-semibold transition-colors ${selecionado
+                            ? 'bg-gold text-black border-gold'
+                            : 'bg-[var(--background)] text-foreground border-[var(--border-subtle)] hover:border-gold'}`}
+                        >
+                          {min} min
+                        </button>
+                      );
+                    })}
+                  </div>
                   <input
                     type="number"
                     value={formData.duracao_min}

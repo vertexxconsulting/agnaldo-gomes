@@ -61,6 +61,60 @@ describe('ordenarAcessoRapido', () => {
     const ordem = ordenarAcessoRapido(SERVICOS, [{ servico_id: 'fantasma', total: 99 }], 2);
     assert.deepEqual(ordem.map(s => s.id), ['corte', 'escova']);
   });
+
+  test('nomeados pela secretária abrem o acesso rápido, antes dos frequentes, sem duplicar', () => {
+    const servicos = [
+      { id: 'escova-longa', nome: 'Escova Longa', categoria: 'Cabelo' },
+      { id: 'hidra', nome: 'Hidratação', categoria: 'Cabelo' },
+      { id: 'raiz', nome: 'Retoque de Raiz', categoria: 'Cabelo' },
+      { id: 'corte-fem-longo', nome: 'Corte Feminino Longo', categoria: 'Cabelo' },
+      { id: 'corte-masc', nome: 'Corte Masculino', categoria: 'Barbearia' },
+      { id: 'mechas', nome: 'Mechas', categoria: 'Cabelo' },
+    ];
+    const ordem = ordenarAcessoRapido(servicos, [
+      { servico_id: 'hidra', total: 50 },
+      { servico_id: 'raiz', total: 40 },
+    ], 8);
+    assert.deepEqual(ordem.map(s => s.id), [
+      'corte-masc', 'corte-fem-longo', 'raiz', 'escova-longa', 'hidra', 'mechas',
+    ]);
+  });
+
+  test('nomeado que não existe na lista não é inventado; variações de nome casam', () => {
+    const servicos = [
+      { id: 'corte-masc', nome: 'CORTE MASC.', categoria: 'Barbearia' },
+      { id: 'corte-fem-longo', nome: 'Corte Fem. Longa', categoria: 'Cabelo' },
+      { id: 'raizes', nome: 'Raízes', categoria: 'Cabelo' },
+      { id: 'unha', nome: 'Manicure', categoria: 'Unhas' },
+    ];
+    // Sem escova longa na lista: ela não aparece, o resto completa normal.
+    const ordem = ordenarAcessoRapido(servicos, [], 8);
+    assert.deepEqual(ordem.map(s => s.id), ['corte-masc', 'corte-fem-longo', 'raizes', 'unha']);
+  });
+
+  test('parecido não casa: corte feminino curto e escova curta ficam no fluxo normal', () => {
+    const servicos = [
+      { id: 'escova-curta', nome: 'Escova Curta', categoria: 'Cabelo' },
+      { id: 'corte-fem-curto', nome: 'Corte Feminino Curto', categoria: 'Cabelo' },
+      { id: 'hidra', nome: 'Hidratação', categoria: 'Cabelo' },
+    ];
+    const ordem = ordenarAcessoRapido(servicos, [{ servico_id: 'hidra', total: 9 }], 8);
+    assert.deepEqual(ordem.map(s => s.id), ['hidra', 'corte-fem-curto', 'escova-curta']);
+  });
+
+  test('entre candidatos do mesmo nomeado, o nome mais curto vence o combo; limite é respeitado', () => {
+    const servicos = [
+      { id: 'combo', nome: 'Corte Masculino + Barba', categoria: 'Barbearia' },
+      { id: 'corte-masc', nome: 'Corte Masculino', categoria: 'Barbearia' },
+      { id: 'raiz', nome: 'Raiz', categoria: 'Cabelo' },
+      { id: 'escova-longa', nome: 'Escova Longa', categoria: 'Cabelo' },
+    ];
+    assert.deepEqual(ordenarAcessoRapido(servicos, [], 2).map(s => s.id), ['corte-masc', 'raiz']);
+    assert.deepEqual(
+      ordenarAcessoRapido(servicos, [], 8).map(s => s.id),
+      ['corte-masc', 'raiz', 'escova-longa', 'combo'],
+    );
+  });
 });
 
 describe('agruparServicosPorCategoria', () => {
