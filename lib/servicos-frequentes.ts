@@ -5,7 +5,8 @@
  *
  * Regras puras (sem banco/rede) para poder testar: contagem de frequentes
  * e combos a partir das linhas de agendamento, ordenação do acesso rápido
- * com fallback corte/escova/mechas e agrupamento/busca da lista.
+ * (nomeados pela secretária, frequentes, fallback corte/escova/mechas) e
+ * agrupamento/busca da lista.
  */
 
 export interface ServicoBasico {
@@ -97,6 +98,55 @@ export function contarServicosFrequentes(
   return { frequentes: ordenar(principais, limiteFrequentes), combos };
 }
 
+/**
+ * Serviços nomeados pela secretária (2026-12-18) para abrir o acesso
+ * rápido, nesta ordem, quando existirem na lista do profissional.
+ * Casamento por tokens do nome normalizado (sem acento/caixa), aceitando
+ * abreviação e plural/gênero razoáveis; serviço que não existe na lista
+ * simplesmente não aparece — nada é inventado.
+ */
+const SERVICOS_NOMEADOS: Array<(tokens: Set<string>) => boolean> = [
+  // corte masculino (corte masc., corte homem)
+  t => t.has('corte') && (t.has('masculino') || t.has('masculina') || t.has('masc') || t.has('homem')),
+  // corte feminino longo (corte fem. longa, corte longo feminino)
+  t => t.has('corte')
+    && (t.has('feminino') || t.has('feminina') || t.has('fem'))
+    && (t.has('longo') || t.has('longa') || t.has('longos') || t.has('longas')),
+  // raiz (retoque de raiz, raízes)
+  t => t.has('raiz') || t.has('raizes'),
+  // escova longa (escova cabelo longo)
+  t => t.has('escova') && (t.has('longo') || t.has('longa') || t.has('longos') || t.has('longas')),
+];
+
+function tokensDoNome(nome: string): string[] {
+  return normalizarTextoServico(nome).split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/**
+ * Um serviço por nomeado, na ordem pedida. Entre candidatos do mesmo
+ * nomeado, o nome mais curto vence (o serviço em si antes de um combo
+ * tipo "Corte Masculino + Barba"); empate fica com a ordem da lista.
+ * Um mesmo serviço não ocupa dois lugares nomeados.
+ */
+function servicosNomeados<T extends ServicoBasico>(servicos: T[]): T[] {
+  const resultado: T[] = [];
+  const usados = new Set<string>();
+  for (const casa of SERVICOS_NOMEADOS) {
+    let melhor: { servico: T; tokens: number } | null = null;
+    for (const servico of servicos) {
+      if (usados.has(servico.id)) continue;
+      const tokens = tokensDoNome(servico.nome);
+      if (!casa(new Set(tokens))) continue;
+      if (!melhor || tokens.length < melhor.tokens) melhor = { servico, tokens: tokens.length };
+    }
+    if (melhor) {
+      resultado.push(melhor.servico);
+      usados.add(melhor.servico.id);
+    }
+  }
+  return resultado;
+}
+
 /** Prioridade do fallback sem histórico: o que a secretária mais agenda. */
 const PALAVRAS_FALLBACK = ['corte', 'escova', 'mecha'];
 
@@ -107,19 +157,27 @@ function prioridadeFallback(servico: ServicoBasico): number {
 }
 
 /**
- * Ordem dos botões de acesso rápido: mais agendados do profissional
- * primeiro; completa com corte/escova/mechas e depois a ordem atual da
- * lista. Nunca devolve vazio se há serviços vinculados.
+ * Ordem dos botões de acesso rápido: primeiro os nomeados pela secretária
+ * (corte masculino, corte feminino longo, raiz, escova longa) que
+ * existirem na lista; depois os mais agendados do profissional; completa
+ * com corte/escova/mechas e depois a ordem atual da lista, sem duplicar
+ * e respeitando o limite. Nunca devolve vazio se há serviços vinculados.
  */
 export function ordenarAcessoRapido<T extends ServicoBasico>(
   servicos: T[],
   frequentes: ContagemServico[],
   limite = 8,
 ): T[] {
-  if (!servicos?.length) return [];
+  if (!servicos?.length || limite <= 0) return [];
   const porId = new Map(servicos.map(s => [s.id, s]));
   const resultado: T[] = [];
   const usados = new Set<string>();
+
+  for (const servico of servicosNomeados(servicos)) {
+    resultado.push(servico);
+    usados.add(servico.id);
+    if (resultado.length >= limite) return resultado;
+  }
 
   for (const freq of frequentes || []) {
     const servico = porId.get(freq.servico_id);
